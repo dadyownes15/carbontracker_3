@@ -310,29 +310,28 @@ saves to another path.
 | Fixed intensity, no network | `intensity=` | `--intensity` |
 | Live grid data | `api_keys={"electricitymaps": KEY}` | `carbontracker init` |
 
-## Profiler mode
+## Profile short stages
 
 For short stages that run one after another, such as the steps of a
-pipeline. Each span waits for a fresh power reading at its start and end, so
+pipeline, use a `PowerProfiler` instead of a `CarbonTracker`. Each span waits for a fresh power reading at its start and end, so
 its neighbours' energy never mixes into it. The idle draw is measured once at
 the start and subtracted. The arguments below are the defaults.
 
 ```python
-from carbontracker import CarbonTracker
+from carbontracker import PowerProfiler
 
-with CarbonTracker(
-    mode="profiler",
+with PowerProfiler(
     wait=True,
     settle_s=0.0,
     subtract_baseline=True,
     baseline_w=None,
     baseline_s=1.0,
-) as tracker:
+) as profiler:
     for item in batch:
-        with tracker.span("pipeline"):
-            with tracker.span("tokenize"):
+        with profiler.span("pipeline"):
+            with profiler.span("tokenize"):
                 tokens = tokenizer(item)
-            with tracker.span("forward"):
+            with profiler.span("forward"):
                 out = model(tokens)
 ```
 
@@ -354,7 +353,7 @@ CarbonTracker: baseline   0.3 W
 
 Each call is one row, under its parent. Siblings with the same name are
 numbered. Dynamic energy is above idle; gross adds the idle draw back.
-`tracker.session.spans` holds the same numbers summed per name.
+`profiler.session.spans` holds the same numbers summed per name.
 
 ### Baseline and waiting
 
@@ -374,9 +373,9 @@ From our runs:
 | Apple M2 Pro, 0.15 s busy stages | Waiting for one reading: 24 % low and 30 % high in two runs. Waiting for two, as the profiler does: within 1 % of the stage repeated alone |
 | NVIDIA, a simulated pipeline of four stages in 0.9 s | Without waiting 54 % off per stage on average. With waiting 13 %, in 3.9 s instead of 0.9 s |
 
-### Which mode
+### Which to use
 
-| | Tracker mode | Tracker mode, stage repeated | Profiler mode |
+| | `CarbonTracker` | `CarbonTracker`, stage repeated | `PowerProfiler` |
 |---|---|---|---|
 | Good for | Epochs, whole runs, servers | One short stage that can run alone | Short stages that must run in order |
 | Extra time | None | The repeats | Up to one counter read per span |
@@ -392,16 +391,16 @@ counter.
 
 | Option | Default | Does |
 |---|---|---|
-| `wait` | `True` | Wait for a fresh read at each span's start and end. `False` never waits, and short spans blur as in tracker mode. Concurrent spans, such as two requests at once, never wait |
+| `wait` | `True` | Wait for a fresh read at each span's start and end. `False` never waits, and short spans blur as in a `CarbonTracker`. Concurrent spans, such as two requests at once, never wait |
 | `settle_s` | `0.0` | Idle this long before each span, so every call starts from idle clocks. Slower, steadier |
 | `subtract_baseline` | `True` | Subtract the idle draw. `False` reports everything measured in the span's window |
 | `baseline_w` | `None` | A known idle draw in watts. `None` measures it at the start |
 | `baseline_s` | `1.0` | How long the idle draw is measured at the start. Longer is steadier |
 
-Profiler mode measures the components only (CPU, GPU, RAM, neural engine),
-never a whole-system total, and contacts no network service. Other programs'
+A `PowerProfiler` measures the components only (CPU, GPU, RAM, neural
+engine), never a whole-system total, and contacts no network service. Other programs'
 load on the same devices counts towards a span, so profile on a quiet
-machine. `epoch_start()` and `predict()` are not available in it.
+machine. It has no epochs and predicts nothing.
 
 ## License
 

@@ -1,14 +1,17 @@
-"""Profiler mode: short spans that run in order, isolated by waiting for a
-read at each boundary and subtracting the idle draw. A span that overlaps a
-sibling neither waits nor stalls it.
+"""``PowerProfiler``: the electricity of short spans that run in order,
+each isolated by waiting for a read at its boundaries and subtracting the
+idle draw. A span that overlaps a sibling neither waits nor stalls it.
 
-    with CarbonTracker(mode="profiler") as tracker:
-        with tracker.span("tokenize"):
+    from carbontracker import PowerProfiler
+
+    with PowerProfiler() as profiler:
+        with profiler.span("tokenize"):
             ...
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import sys
 import threading
@@ -16,27 +19,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from .types import ProfilerSpanReport
+from . import _native
+from .tracker import _Run, _writer
+from .types import ProfilerSpanReport, Session, _session
 
 BASELINE = "ct:baseline"
 """The idle span that measures the baseline; never reported."""
-
-MEASURING = ("sync_streams", "wait", "settle_s", "subtract_baseline", "baseline_w", "baseline_s")
-"""Profiler mode's own settings."""
-
-REFUSED = {
-    "epochs": "a profiler run has no epochs",
-    "epochs_before_pred": "a profiler run predicts nothing",
-    "monitor_epochs": "a profiler run has no epochs",
-    "zone": "profiler mode measures electricity only",
-    "country": "profiler mode measures electricity only",
-    "coordinates": "profiler mode measures electricity only",
-    "global_": "profiler mode measures electricity only",
-    "intensity": "profiler mode measures electricity only",
-    "api_keys": "profiler mode contacts no service",
-}
-"""Arguments profiler mode cannot use, and why."""
-
 
 @dataclass(frozen=True)
 class Settings:
@@ -320,9 +308,115 @@ def table(prefix: str, sources: List[str], baseline: Optional[float], calls: Lis
     return lines
 
 
-def refused(given: List[str]) -> None:
-    """Raise ``ValueError`` for the first argument given that profiler mode
-    cannot use."""
-    for name in given:
-        if name in REFUSED:
-            raise ValueError(f"{name} cannot be given in profiler mode: {REFUSED[name]}")
+
+class PowerProfiler(_Run):
+    """Measures the electricity of short spans that run in order, such as a
+    pipeline's stages. Reports joules and watts, no emissions, and contacts
+    no network service.
+
+    Args:
+        components: ``"all"``, ``"cpu"``, ``"gpu"`` or ``"cpu,gpu"``.
+        power: the whole machine's draw in watts, instead of measuring.
+        cpu_power: the CPU's draw in watts; the rest is measured.
+        gpu_power: the GPU's draw in watts; the rest is measured.
+        devices_by_pid: measure only the GPUs this process runs on.
+        update_interval: seconds between measurements.
+        log_dir: where the run's folder is written; ``None`` writes none.
+        log_file_prefix: put before the run folder's name.
+        project: the project the run belongs to, e.g. ``"saintslab/codeq"``.
+        name: the run's name, for people.
+        verbose: 0 prints nothing; 1 prints the span table at ``stop()``.
+        ignore_errors: if measuring fails, stop it and let the code run on;
+            otherwise raise ``TrackingError``.
+        pue: power usage effectiveness; 1 by default.
+        sync_streams: wait for queued CUDA work before each span stops.
+        wait: wait for a fresh read at each span's start and stop.
+        settle_s: idle seconds before each span starts.
+        subtract_baseline: subtract the idle draw from each span.
+        baseline_w: a known idle draw in watts; nothing is measured.
+        baseline_s: seconds the idle draw is measured for; 1 by default.
+
+    Raises:
+        ValueError: an invalid setting.
+        TrackingError: measuring couldn't start, unless ``ignore_errors``.
+    """
+
+    def __init__(
+        self,
+        components: str = "all",
+        *,
+        power: Optional[float] = None,
+        cpu_power: Optional[float] = None,
+        gpu_power: Optional[float] = None,
+        devices_by_pid: bool = False,
+        update_interval: float = 1,
+        log_dir: Optional[str] = None,
+        log_file_prefix: str = "",
+        project: Optional[str] = None,
+        name: Optional[str] = None,
+        verbose: int = 1,
+        ignore_errors: bool = False,
+        pue: float = 1.0,
+        sync_streams: bool = True,
+        wait: bool = True,
+        settle_s: float = 0.0,
+        subtract_baseline: bool = True,
+        baseline_w: Optional[float] = None,
+        baseline_s: Optional[float] = None,
+    ):
+        super().__init__(
+            components=components, devices_by_pid=devices_by_pid, update_interval=update_interval,
+            ignore_errors=ignore_errors, log_dir=log_dir, log_file_prefix=log_file_prefix,
+            project=project, name=name, verbose=verbose, pue=pue,
+        )
+        self.settings = settings(dict(
+            sync_streams=sync_streams, wait=wait, settle_s=settle_s,
+            subtract_baseline=subtract_baseline, baseline_w=baseline_w, baseline_s=baseline_s,
+        ))
+        self._profiler: Optional[Profiler] = None
+        # Electricity only: the world-average grid is offline, and nothing bills it.
+        self._begin(
+            zone=None, country=None, coordinates=None, global_=True,
+            power=power, cpu_power=cpu_power, gpu_power=gpu_power, intensity=None, api_keys=None,
+            epochs=None, epochs_before_pred=1, monitor_epochs=0, decimal_precision=12,
+            interpretable=False, profiler=True,
+        )
+
+    def __enter__(self) -> PowerProfiler:
+        return self
+
+    def _started(self) -> None:
+        self._profiler = Profiler(self._native, self.settings)
+        self._profiler.calibrate()
+
+    def _open(self, name: str, parent: Optional[int], selection: Dict[str, List[str]]) -> int:
+        return self._profiler.start(name, parent, selection)
+
+    def _stop_span(self, id: int, work) -> None:
+        self._profiler.stop(id, work)
+
+    def _report(self, raw: dict) -> Session:
+        """The session with each span name's report and no emissions; prints
+        the table."""
+        session = _session(raw)
+        if self._profiler is None:
+            return session
+        baseline = self._profiler.baseline(raw["spans"])
+        spans = self._profiler.reports(raw["spans"], baseline)
+        electricity = lambda usage: dataclasses.replace(usage, emissions_g=None)  # noqa: E731
+        session = dataclasses.replace(
+            session,
+            total=electricity(session.total),
+            claimed=electricity(session.claimed),
+            unclaimed=electricity(session.unclaimed),
+            per_source={id: electricity(usage) for id, usage in session.per_source.items()},
+            intensities={},
+            spans=spans,
+            baseline_w=baseline,
+        )
+        if self.verbose > 0:
+            sources = [f"{source.label} {source.fidelity}" for source in session.sources.values() if source.kind == "power"]
+            write = _writer()
+            for line in table(_native.PREFIX, sources, baseline, self._profiler.calls):
+                write(line)
+        return session
