@@ -57,13 +57,15 @@ print(session.total)
 
 #### Example output
 
-Before the first epoch, it says what it measures and how:
+Before the first epoch, it says what it measures, how, and from which
+provider:
 
 ```
 CarbonTracker: gathering sources…
-CarbonTracker: power      Apple M2 Pro (system, cpu, gpu, ane, ram)  measured
-CarbonTracker: intensity  DK                                         modelled by country-average
-CarbonTracker: forecast   DK, next 24 h                              modelled by projection
+CarbonTracker: power      live       system (macmon)
+CarbonTracker:            live       cpu, gpu, ane, ram (ioreport)
+CarbonTracker: intensity  live       DK-DK2 (energinet)
+CarbonTracker: forecast   live       DK-DK2 (energinet-forecast)
 CarbonTracker: ready. Tracking started.
 ```
 
@@ -73,12 +75,12 @@ After the first epoch, it predicts the whole run:
 CarbonTracker: 
 Predicted consumption for 10 epoch(s):
 	Time:	0:00:30
-	Energy:	0.000208511156 kWh
-	CO2eq:	0.029879736158 g
+	Energy:	0.000115025791 kWh
+	CO2eq:	0.007820328267 g
 	This is equivalent to:
-	0.000279772810 km travelled by car
-CarbonTracker: note: predicted from 1 epoch, so it can't see how much epochs vary; epochs_before_pred=3 gives a steadier estimate
-CarbonTracker: note: no forecast is published for this grid, so the current intensity is held forward
+	0.000073224047 km travelled by car
+CarbonTracker: WARNING - predicted from 1 epoch, so it can't see how much epochs vary; epochs_before_pred=3 gives a steadier estimate
+CarbonTracker: WARNING - epoch: grid DK-DK2 landed nothing inside this span, so its emissions rest on a value read before the span began
 ```
 
 When training ends, it prints what was measured:
@@ -87,20 +89,19 @@ When training ends, it prints what was measured:
 CarbonTracker: 
 Actual consumption:
 	Time:	0:00:30
-	Energy:	0.000276530224 kWh
-	CO2eq:	0.039626897207 g
+	Energy:	0.000377707592 kWh
+	CO2eq:	0.026817239042 g
 	This is equivalent to:
-	0.000371038363 km travelled by car
-CarbonTracker: grid DK, 143 gCO2eq/kWh avg (modelled)
-CarbonTracker: logs in logs/run-20261104_023021-6spnoumh
-CarbonTracker: WARNING - part of this total is an estimate, not measured on this machine: modelled grid DK
+	0.000251097744 km travelled by car
+CarbonTracker: grid DK-DK2, 71.0 gCO2eq/kWh avg (measured)
+CarbonTracker: logs in logs/run-20261127_224915-b9i9jxgn
 CarbonTracker: Finished monitoring.
 ```
 
 `stop()` returns the same numbers, so `print(session.total)` gives:
 
 ```
-Usage(energy_kwh=0.00027653022375851463, emissions_g=0.03962689720728912)
+Usage(energy_kwh=0.00037770759214407544, emissions_g=0.026817239042229355)
 ```
 
 ## See which part costs what
@@ -123,9 +124,9 @@ print(report("logs").table(spans=True))
 
 ```
 Span         Count   Total    Mean     Min     Max       CO2eq
-epoch/train      3  60.8 J  20.3 J  12.5 J  25.6 J   0.00242 g
-epoch/eval       3  21.5 J  7.16 J  6.19 J  7.96 J  0.000855 g
-epoch            3  82.3 J  27.4 J  18.7 J  33.5 J   0.00328 g
+epoch/train      3   100 J  33.4 J  32.1 J  35.8 J   0.00198 g
+epoch/eval       3  33.6 J  11.2 J  9.29 J  14.0 J  0.000663 g
+epoch            3   134 J  44.6 J  41.5 J  46.2 J   0.00264 g
 ```
 
 ## Track one function
@@ -200,21 +201,26 @@ carbontracker --country DK python train.py
 
 ```
 CarbonTracker: gathering sources…
-CarbonTracker: power      Apple M2 Pro (system, cpu, gpu, ane, ram)  measured
-CarbonTracker: intensity  DK                                         modelled by country-average
-CarbonTracker: forecast   DK, next 24 h                              modelled by projection
+CarbonTracker: power      live       system (macmon)
+CarbonTracker:            live       cpu, gpu, ane, ram (ioreport)
+CarbonTracker: intensity  fallback   national average for DK, 143 gCO2eq/kWh (country-average)
 CarbonTracker: ready. Starting python train.py
+CarbonTracker: WARNING - the grid intensity for DK is modelled, not live
 ...
+CarbonTracker: WARNING - python train.py: part of this total is an estimate, not measured on this machine: modelled grid DK
+
 CarbonTracker: python train.py summary:
 	Time:       0:00:03
-	Energy:     0.0000240 kWh
+	Energy:     0.0000187 kWh
 	Intensity:  143 gCO2eq/kWh (average)
-	CO2eq:      0.00345 g
+	CO2eq:      0.00268 g
 	This is equivalent to:
-	0.0000323 km travelled by car
-	Logs:       ./logs/run-20261104_020815-ymdwd6xg
-CarbonTracker: WARNING - part of this total is an estimate, not measured on this machine: modelled grid DK
+	0.0000251 km travelled by car
+	Logs:       ./logs/run-20261127_225000-ve72apqh
 ```
+
+On a terminal the lines are coloured: `live` and `stated` green, `fallback`
+red, warnings yellow. Piped, in a job log or in `output.log` they are plain.
 
 | Command | Does |
 |---|---|
@@ -225,43 +231,53 @@ CarbonTracker: WARNING - part of this total is an estimate, not measured on this
 
 ### Set up a machine
 
-`init` asks for your [Electricity Maps](https://www.electricitymaps.com) key,
-saves it to `~/.config/carbontracker/config.toml` (readable only by you), and
-then runs `check`. Without a key, carbontracker uses the country's average
-intensity.
+`init` saves your [Electricity Maps](https://www.electricitymaps.com) key to
+`~/.config/carbontracker/config.toml` (readable only by you), checks it with
+Electricity Maps, and then runs `check`. Without a key, carbontracker uses the
+open sources where they cover your grid (Denmark, Great Britain, much of
+Europe), and the country's average intensity elsewhere.
 
 ```sh
 carbontracker init
 ```
 
+On a terminal it opens a menu:
+
 ```
-Electricity Maps API key:
+1) Check available sources
+2) Add Electricity Maps API key
+3) Attach carbontracker to a Slurm script
+4) Quit
 ```
 
-`check` shows what each value would be on this machine and how it is
-obtained, without starting a run:
+With a key saved, item 2 changes or removes it. Piped, `init` reads the key
+from one line of stdin.
+
+`check` shows the sources available on this machine, with their current
+values, without starting a run. On a terminal the values follow each reading
+until you press `q`; piped, it prints them once:
 
 ```sh
 carbontracker check
 ```
 
 ```
-  power      live       cpu, gpu, ane, ram, system
-  location   live       DK (55.77, 12.50), from this IP
-  intensity  modelled   country average for DK
-  forecast   modelled   current intensity held flat, 24 h
-  key        none for electricity_maps; run `carbontracker init`
-  providers  ioreport, macmon, ip-geolocation, country-average, projection
+Emitting 1.3 gCO2eq/h right now (PUE 1.58)
+  power      11.6 W               live      system 8.0 W (macmon)
+                                            cpu 2.7 W, gpu 0.0 W, ane 0.0 W, ram 0.9 W (ioreport)
+  location   DK-DK2               live      (ip-geolocation)
+  intensity  71 gCO2eq/kWh        live      DK-DK2 (energinet)
+  forecast   24 h ahead           live      DK-DK2 (energinet-forecast)
 ```
 
 | Word | Means |
 |---|---|
 | `live` | Measured on this machine, or fetched from a live service |
 | `stated` | A value you gave |
-| `modelled` | Taken from built-in data, such as a country's average |
-| `fallback` | A rough default, used when nothing better is available |
+| `fallback` | Not live: a country's or the world's average, or a model of the device |
 
-A key that is set but not accepted is warned about below the rows. `check -v`
+A key given is shown by its last four characters and where it came from. A
+key that is set but not accepted is warned about below the lines. `check -v`
 lists every provider and whether it was used.
 
 ## Report for a paper
@@ -271,13 +287,15 @@ carbontracker report logs
 ```
 
 ```
-Started (UTC)     Command          Duration         Energy      CO2eq  Ended
-2026-11-04 01:08  python train.py   0:00:03  0.0000240 kWh  0.00345 g  exited 0
+Started (UTC)     Run              Duration         Energy      CO2eq  Ended
+2026-11-27 21:50  python train.py   0:00:03  0.0000187 kWh  0.00268 g  exited 0
 
-Total (1 run)                       0:00:03  0.0000240 kWh  0.00345 g
+Total (1 run)                       0:00:03  0.0000187 kWh  0.00268 g
 
-The training of models in this work is estimated to use 0.0000240 kWh of electricity contributing to 0.00000345 kg of CO2eq. This is equivalent to 0.0000323 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
+The training of models in this work is estimated to use 0.0000187 kWh of electricity contributing to 0.00000268 kg of CO2eq. This is equivalent to 0.0000251 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
 ```
+
+Without a path, `report` reads `./logs`, the folder runs write to.
 
 Only measured runs are summed, never predictions. From Python:
 `report("logs")`, or carbontracker 2's `parser.print_aggregate("logs")`.
@@ -293,9 +311,9 @@ This saves `logs/spans.csv` next to the runs, replacing an older one:
 
 ```
 path,count,energy_kwh,mean_kwh,min_kwh,max_kwh,emissions_g,without_emissions
-epoch/train,3,0.00001689463138712686,0.000005631543795708954,0.0000034760707161845356,0.0000071061038781346676,0.002421007773520462,0
-epoch/eval,3,0.000005969336964200766,0.000001989778988066922,0.000001719212480422269,0.0000022106292557643888,0.0008554084940914949,0
-epoch,3,0.00002286499510523428,0.000007621665035078094,0.000005195618597756864,0.000009317112254063062,0.0032765634018780175,0
+epoch/train,3,0.000027826960177508074,0.00000927565339250269,0.000008915334163317966,0.000009957779981120713,0.0019757141726030733,0
+epoch/eval,3,0.00000934024224022245,0.0000031134140800741496,0.0000025808969621308237,0.000003890289238661412,0.0006631571990557939,0
+epoch,3,0.000037168492168527254,0.000012389497389509084,0.000011535482604207159,0.000012827086929122555,0.0026389629439654344,0
 ```
 
 Without `--spans`, `--csv` saves one row per run to `logs/runs.csv`. `-o FILE`
