@@ -74,13 +74,12 @@ After the first epoch, it predicts the whole run:
 ```
 CarbonTracker: 
 Predicted consumption for 10 epoch(s):
-	Time:	0:00:30
-	Energy:	0.000115025791 kWh
-	CO2eq:	0.007820328267 g
+	Time:	1:00:00
+	Energy:	0.031482617305 kWh
+	CO2eq:	2.153411023662 g
 	This is equivalent to:
-	0.000073224047 km travelled by car
+	0.020163024566 km travelled by car
 CarbonTracker: WARNING - predicted from 1 epoch, so it can't see how much epochs vary; epochs_before_pred=3 gives a steadier estimate
-CarbonTracker: WARNING - epoch: grid DK-DK2 landed nothing inside this span, so its emissions rest on a value read before the span began
 ```
 
 When training ends, it prints what was measured:
@@ -88,20 +87,20 @@ When training ends, it prints what was measured:
 ```
 CarbonTracker: 
 Actual consumption:
-	Time:	0:00:30
-	Energy:	0.000377707592 kWh
-	CO2eq:	0.026817239042 g
+	Time:	1:00:12
+	Energy:	0.030916284117 kWh
+	CO2eq:	2.195056172307 g
 	This is equivalent to:
-	0.000251097744 km travelled by car
+	0.020552960415 km travelled by car
 CarbonTracker: grid DK-DK2, 71.0 gCO2eq/kWh avg (measured)
-CarbonTracker: logs in logs/run-20261127_224915-b9i9jxgn
+CarbonTracker: logs in logs/run-20261127_101500-b9i9jxgn
 CarbonTracker: Finished monitoring.
 ```
 
 `stop()` returns the same numbers, so `print(session.total)` gives:
 
 ```
-Usage(energy_kwh=0.00037770759214407544, emissions_g=0.026817239042229355)
+Usage(energy_kwh=0.030916284117, emissions_g=2.195056172307)
 ```
 
 ## See which part costs what
@@ -123,10 +122,10 @@ print(report("logs").table(spans=True))
 ```
 
 ```
-Span         Count   Total    Mean     Min     Max       CO2eq
-epoch/train      3   100 J  33.4 J  32.1 J  35.8 J   0.00198 g
-epoch/eval       3  33.6 J  11.2 J  9.29 J  14.0 J  0.000663 g
-epoch            3   134 J  44.6 J  41.5 J  46.2 J   0.00264 g
+Span         Count         Total          Mean           Min           Max     CO2eq
+epoch/train      3   0.00304 kWh   0.00101 kWh  0.000987 kWh   0.00104 kWh   0.216 g
+epoch/eval       3  0.000470 kWh  0.000157 kWh  0.000149 kWh  0.000163 kWh  0.0334 g
+epoch            3   0.00353 kWh   0.00118 kWh   0.00114 kWh   0.00121 kWh   0.250 g
 ```
 
 ## Track one function
@@ -210,13 +209,13 @@ CarbonTracker: WARNING - the grid intensity for DK is modelled, not live
 CarbonTracker: WARNING - python train.py: part of this total is an estimate, not measured on this machine: modelled grid DK
 
 CarbonTracker: python train.py summary:
-	Time:       0:00:03
-	Energy:     0.0000187 kWh
+	Time:       0:12:40
+	Energy:     0.00634 kWh
 	Intensity:  143 gCO2eq/kWh (average)
-	CO2eq:      0.00268 g
+	CO2eq:      0.907 g
 	This is equivalent to:
-	0.0000251 km travelled by car
-	Logs:       ./logs/run-20261127_225000-ve72apqh
+	0.00849 km travelled by car
+	Logs:       ./logs/run-20261127_141200-ve72apqh
 ```
 
 On a terminal the lines are coloured: `live` and `stated` green, `fallback`
@@ -287,12 +286,12 @@ carbontracker report logs
 ```
 
 ```
-Started (UTC)     Run              Duration         Energy      CO2eq  Ended
-2026-11-27 21:50  python train.py   0:00:03  0.0000187 kWh  0.00268 g  exited 0
+Started (UTC)     Run              Duration       Energy    CO2eq  Ended
+2026-11-27 14:12  python train.py   0:12:40  0.00634 kWh  0.907 g  exited 0
 
-Total (1 run)                       0:00:03  0.0000187 kWh  0.00268 g
+Total (1 run)                       0:12:40  0.00634 kWh  0.907 g
 
-The training of models in this work is estimated to use 0.0000187 kWh of electricity contributing to 0.00000268 kg of CO2eq. This is equivalent to 0.0000251 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
+The training of models in this work is estimated to use 0.00634 kWh of electricity contributing to 0.000907 kg of CO2eq. This is equivalent to 0.00849 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
 ```
 
 Without a path, `report` reads `./logs`, the folder runs write to.
@@ -311,9 +310,9 @@ This saves `logs/spans.csv` next to the runs, replacing an older one:
 
 ```
 path,count,energy_kwh,mean_kwh,min_kwh,max_kwh,emissions_g,without_emissions
-epoch/train,3,0.000027826960177508074,0.00000927565339250269,0.000008915334163317966,0.000009957779981120713,0.0019757141726030733,0
-epoch/eval,3,0.00000934024224022245,0.0000031134140800741496,0.0000025808969621308237,0.000003890289238661412,0.0006631571990557939,0
-epoch,3,0.000037168492168527254,0.000012389497389509084,0.000011535482604207159,0.000012827086929122555,0.0026389629439654344,0
+epoch/train,3,0.003043581577,0.0010145271923333334,0.000987215604,0.001043892157,0.216094291967,0
+epoch/eval,3,0.000470454401,0.00015681813366666669,0.000149204386,0.000162518073,0.033402262471,0
+epoch,3,0.003526386978,0.0011754623260000002,0.00114053699,0.00121052723,0.250373475438,0
 ```
 
 Without `--spans`, `--csv` saves one row per run to `logs/runs.csv`. `-o FILE`
