@@ -207,6 +207,16 @@ def test_invalid_measuring_settings_are_refused(arguments, message):  # AC/PRF-2
         EnergyTracker(ignore_errors=True, **STATED, **arguments)
 
 
+def test_a_whole_machine_draw_is_kept_and_refused_with_named_components():  # AC/PROV-4, AC/PRF-20
+    with EnergyTracker(verbose=0, power=WATTS) as tracker:
+        with tracker.span("work"):
+            time.sleep(0.02)
+    assert tracker.session.spans["work"].gross_power_w == pytest.approx(WATTS, rel=0.05)
+
+    with pytest.raises(ValueError, match="components"):
+        EnergyTracker(ignore_errors=True, power=WATTS, components="cpu")
+
+
 def test_a_whole_machine_power_is_measured():  # AC/PRF-13
     with EnergyTracker(verbose=0, power=WATTS) as tracker:
         with tracker.span("work"):
