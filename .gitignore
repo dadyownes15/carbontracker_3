@@ -11,13 +11,6 @@ __pycache__/
 # The extension maturin develop builds into the Python sources.
 crates/python/python/carbontracker/_native*.so
 logs/
-x/run-20261103_234511-vqkyq0q7/
-
-# Private example runner.
-examples/run_all.sh
-# Working notes, kept out of the public repository.
-docs/plans/
-docs/agents/
-docs/simplify.md
+# The wheel make wheel builds.
+dist/
 .claude/
-CLAUDE.md

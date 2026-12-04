@@ -13,6 +13,7 @@ on:
       - "quickcheck/**"
       - "Cargo.lock"
       - ".github/workflows/quickcheck.yml"
+      - "Makefile"
   push:
     branches: [main, staging]
     paths:
@@ -20,6 +21,7 @@ on:
       - "quickcheck/**"
       - "Cargo.lock"
       - ".github/workflows/quickcheck.yml"
+      - "Makefile"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -61,11 +63,10 @@ jobs:
         with:
           path: ${{ steps.haskell.outputs.cabal-store }}
           key: cabal-${{ runner.os }}-${{ steps.haskell.outputs.ghc-version }}-${{ hashFiles('quickcheck/quickcheck.cabal') }}
-      - run: cargo build -p carbontracker --features replay --bins
+      - run: cabal update
         if: steps.stamp.outputs.skip != 'true'
-      - run: cabal update && cabal test -v0 --test-show-details=direct
+      - run: make quickcheck
         if: steps.stamp.outputs.skip != 'true'
-        working-directory: quickcheck
         env:
           QUICKCHECK_CASES: "100"
       # A counterexample to keep: copy it to crates/engine/tests/replay-cases/
