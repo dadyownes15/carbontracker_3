@@ -313,7 +313,7 @@ saves to another path.
 ## Profile short stages
 
 For short stages that run one after another, such as the steps of a
-pipeline, use a `EnergyTracker` instead of a `CarbonTracker`. Each span waits for a fresh power reading at its start and end, so
+pipeline, use an `EnergyTracker` instead of a `CarbonTracker`. Each span waits for a fresh power reading at its start and end, so
 its neighbours' energy never mixes into it. The idle draw is measured once at
 the start and subtracted. The arguments below are the defaults.
 
@@ -397,7 +397,7 @@ counter.
 | `baseline_w` | `None` | A known idle draw in watts. `None` measures it at the start |
 | `baseline_s` | `1.0` | How long the idle draw is measured at the start. Longer is steadier |
 
-A `EnergyTracker` measures the components only (CPU, GPU, RAM, neural
+An `EnergyTracker` measures the components only (CPU, GPU, RAM, neural
 engine), never a whole-system total, and contacts no network service. Other programs'
 load on the same devices counts towards a span, so profile on a quiet
 machine. It has no epochs and predicts nothing.

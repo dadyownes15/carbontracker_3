@@ -12,7 +12,7 @@ from carbontracker import CarbonTracker, EnergyTracker, ProfilerSpanReport
 
 WATTS = 10.0
 STATED = dict(gpu_power=WATTS, components="gpu")
-"""No hardware: a stated GPU draw. A EnergyTracker never contacts the network."""
+"""No hardware: a stated GPU draw. An EnergyTracker never contacts the network."""
 
 
 def profile(**arguments):
