@@ -3,7 +3,7 @@ training deep learning models.
 
     from carbontracker.tracker import CarbonTracker
 
-``PowerProfiler`` measures the electricity of short spans that run in order.
+``EnergyTracker`` measures the electricity of short spans that run in order.
 
 The ``carbontracker`` command tracks a whole command from outside;
 ``report(*paths)`` sums the runs recorded.
@@ -14,9 +14,9 @@ from .report import Report, report
 from .types import Prediction, ProfilerSpanReport, Session, Source, Usage
 from .spans import RunningSpan, Span
 from .tracker import CarbonTracker, TrackingError, track
-from .profiler import PowerProfiler
+from .profiler import EnergyTracker
 
 __all__ = [
-    "CarbonTracker", "PowerProfiler", "Prediction", "ProfilerSpanReport", "Report", "RunningSpan", "Session", "Source", "Span", "TrackingError", "Usage",
+    "CarbonTracker", "EnergyTracker", "Prediction", "ProfilerSpanReport", "Report", "RunningSpan", "Session", "Source", "Span", "TrackingError", "Usage",
     "report", "track",
 ]

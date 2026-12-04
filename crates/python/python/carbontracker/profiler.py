@@ -1,10 +1,10 @@
-"""``PowerProfiler``: the electricity of short spans that run in order,
+"""``EnergyTracker``: the electricity of short spans that run in order,
 each isolated by waiting for a read at its boundaries and subtracting the
 idle draw. A span that overlaps a sibling neither waits nor stalls it.
 
-    from carbontracker import PowerProfiler
+    from carbontracker import EnergyTracker
 
-    with PowerProfiler() as profiler:
+    with EnergyTracker() as profiler:
         with profiler.span("tokenize"):
             ...
 """
@@ -318,7 +318,7 @@ def table(prefix: str, sources: List[str], baseline: Optional[float], calls: Lis
 
 
 
-class PowerProfiler(_Run):
+class EnergyTracker(_Run):
     """Measures the electricity of short spans that run in order, such as a
     pipeline's stages. Reports joules and watts, no emissions, and contacts
     no network service.
@@ -391,7 +391,7 @@ class PowerProfiler(_Run):
             interpretable=False, profiler=True,
         )
 
-    def __enter__(self) -> PowerProfiler:
+    def __enter__(self) -> EnergyTracker:
         return self
 
     def _started(self) -> None:

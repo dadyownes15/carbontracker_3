@@ -103,7 +103,7 @@ class Session:
     prediction: Optional[Prediction]
     """The prediction printed after ``epochs_before_pred`` epochs, if any."""
     spans: Dict[str, ProfilerSpanReport] = field(default_factory=dict)
-    """From a PowerProfiler: each span name's report; empty from a CarbonTracker."""
+    """From a EnergyTracker: each span name's report; empty from a CarbonTracker."""
     baseline_w: Optional[float] = None
     """Profiler mode: the idle draw subtracted; ``None`` when none is."""
 

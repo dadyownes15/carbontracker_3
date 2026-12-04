@@ -60,7 +60,7 @@ REMOVED = {
 
 
 class _Run:
-    """What ``CarbonTracker`` and ``PowerProfiler`` share: probing and
+    """What ``CarbonTracker`` and ``EnergyTracker`` share: probing and
     starting the run, its spans, stopping, and error handling."""
 
     def __init__(

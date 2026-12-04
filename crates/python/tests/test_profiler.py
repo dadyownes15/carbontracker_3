@@ -1,4 +1,4 @@
-"""PowerProfiler through the public interface. A stated GPU draw stands in for
+"""EnergyTracker through the public interface. A stated GPU draw stands in for
 the hardware: the draw is flat, so every span's dynamic energy is zero, and a
 stated source is never waited for."""
 
@@ -8,15 +8,15 @@ import types
 
 import pytest
 
-from carbontracker import CarbonTracker, PowerProfiler, ProfilerSpanReport
+from carbontracker import CarbonTracker, EnergyTracker, ProfilerSpanReport
 
 WATTS = 10.0
 STATED = dict(gpu_power=WATTS, components="gpu")
-"""No hardware: a stated GPU draw. A PowerProfiler never contacts the network."""
+"""No hardware: a stated GPU draw. A EnergyTracker never contacts the network."""
 
 
 def profile(**arguments):
-    return PowerProfiler(verbose=0, **{**STATED, **arguments})
+    return EnergyTracker(verbose=0, **{**STATED, **arguments})
 
 
 # Reports
@@ -164,7 +164,7 @@ def test_the_baseline_span_is_not_reported():  # AC/PRF-14
 )
 def test_grid_and_epoch_arguments_are_not_taken(arguments):  # AC/PRF-29
     with pytest.raises(TypeError):
-        PowerProfiler(ignore_errors=True, **STATED, **arguments)
+        EnergyTracker(ignore_errors=True, **STATED, **arguments)
 
 
 @pytest.mark.parametrize(
@@ -197,7 +197,7 @@ def test_the_tracker_takes_no_profiler_settings(arguments):  # AC/PRF-19, AC/PRF
 )
 def test_invalid_measuring_settings_are_refused(arguments, message):  # AC/PRF-28
     with pytest.raises(ValueError, match=message):
-        PowerProfiler(ignore_errors=True, **STATED, **arguments)
+        EnergyTracker(ignore_errors=True, **STATED, **arguments)
 
 
 def test_a_profiler_has_no_epochs_or_predictions():  # AC/PRF-30
@@ -210,7 +210,7 @@ def test_a_profiler_has_no_epochs_or_predictions():  # AC/PRF-30
 
 
 def test_the_table_has_electricity_and_no_carbon(capsys):  # AC/PRF-34
-    with PowerProfiler(**STATED) as tracker:
+    with EnergyTracker(**STATED) as tracker:
         with tracker.span("forward"):
             time.sleep(0.01)
 
@@ -220,7 +220,7 @@ def test_the_table_has_electricity_and_no_carbon(capsys):  # AC/PRF-34
 
 
 def test_the_table_shows_each_call_under_its_parent(capsys):  # AC/PRF-36
-    with PowerProfiler(**STATED) as tracker:
+    with EnergyTracker(**STATED) as tracker:
         for _ in range(2):
             with tracker.span("pipeline"):
                 with tracker.span("tokenize"):
