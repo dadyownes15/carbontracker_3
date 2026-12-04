@@ -6,7 +6,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use carbontracker::{Cooldown, Observation, SampleKind, SourceId, SpanReport, Timestamp, TrackerEvent};
-use carbontracker_providers::Measure;
 use carbontracker_run::{Block, Item, Predictor, Projection};
 
 /// A source is fresh while its newest sample is younger than this share of
@@ -143,17 +142,6 @@ pub fn ask_again(paced: &Paced, late: &[SourceId], newest: &HashMap<SourceId, Ti
         .iter()
         .filter(|(source, ..)| late.contains(source))
         .any(|&(source, cooldown, _)| newest.get(&source).is_none_or(|&at| at + cooldown <= now))
-}
-
-/// What a profiler measures: every component, never a whole-system total. A
-/// system total also carries the display, disks and other processes, whose
-/// noise swamps a short span's dynamic energy.
-pub fn measure(chosen: Measure) -> Measure {
-    use carbontracker::PowerDomain::{Ane, Cpu, Gpu, Ram};
-    match chosen {
-        Measure::All => Measure::Only(vec![Cpu, Gpu, Ram, Ane]),
-        only => only,
-    }
 }
 
 /// How many epochs have settled, which a caller can wait on.
@@ -509,13 +497,5 @@ mod tests {
         let epochs = Epochs::default();
         epochs.settled(1);
         assert!(!epochs.wait(2, Instant::now() + Duration::from_millis(20)));
-    }
-
-    /// AC/PRF-13
-    #[test]
-    fn a_profiler_measures_components_not_the_system_total() {
-        use carbontracker::PowerDomain::{Ane, Cpu, Gpu, Ram};
-        assert_eq!(measure(Measure::All), Measure::Only(vec![Cpu, Gpu, Ram, Ane]));
-        assert_eq!(measure(Measure::Only(vec![Gpu])), Measure::Only(vec![Gpu]));
     }
 }
