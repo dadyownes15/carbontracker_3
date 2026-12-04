@@ -256,6 +256,30 @@ def test_verbose_zero_prints_nothing(capsys):  # AC/PRF-34, AC/OUT-32
     assert capsys.readouterr().out == ""
 
 
+class _LateSource:
+    """The native tracker, but every paced stop reports source ``gpu`` late."""
+
+    def __init__(self, native):
+        self._native = native
+
+    def __getattr__(self, name):
+        return getattr(self._native, name)
+
+    def stop_span_paced(self, span, work):
+        self._native.stop_span(span, work)
+        return 0.0, ["gpu"]
+
+
+def test_a_span_that_was_not_isolated_warns_at_verbose_zero(capsys):  # AC/PRF-10, AC/OUT-8
+    with profile() as tracker:
+        tracker._profiler._native = _LateSource(tracker._profiler._native)
+        with tracker.span("forward"):
+            pass
+    warnings = [line for line in capsys.readouterr().out.splitlines() if "WARNING - " in line]
+    assert len(warnings) == 1, warnings
+    assert "forward: not isolated: no fresh sample from source gpu in time" in warnings[0]
+
+
 # Overlapping spans
 
 

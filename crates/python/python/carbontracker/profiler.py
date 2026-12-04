@@ -26,6 +26,11 @@ from .types import ProfilerSpanReport, Session, _session
 BASELINE = "ct:baseline"
 """The idle span that measures the baseline; never reported."""
 
+
+def _not_isolated(source: str) -> str:
+    """The warning for a span stopped without a fresh sample from ``source``."""
+    return f"not isolated: no fresh sample from source {source} in time"
+
 @dataclass(frozen=True)
 class Settings:
     sync_streams: bool = True
@@ -164,6 +169,10 @@ class Profiler:
             record.late += late
             if record.parent is not None:
                 record.parent.inside += record.inside
+            # A warning prints at every verbosity (AC/OUT-8).
+            write = _writer()
+            for source in late:
+                write(f"{_native.PREFIX}WARNING - {record.name}: {_not_isolated(source)}")
 
     def baseline(self, settled: List[dict]) -> Optional[float]:
         """The idle draw to subtract, in watts; ``None`` when none is."""
@@ -214,7 +223,7 @@ class Profiler:
             else:
                 dynamic = measured - baseline * window * share
                 gross = dynamic + baseline * work * share
-            warnings = raw["warnings"] + [f"not isolated: no fresh sample from source {s} in time" for s in record.late]
+            warnings = raw["warnings"] + [_not_isolated(source) for source in record.late]
             self.calls.append(_Call(record, work, record.inside, dynamic, gross, work if baseline is not None else window, warnings))
             total = sums.setdefault(
                 record.name,
@@ -227,7 +236,7 @@ class Profiler:
             total["dynamic"] += dynamic
             total["gross"] += gross
             total["samples"] = raw["samples"] if total["samples"] is None else min(total["samples"], raw["samples"])
-            for warning in raw["warnings"] + [f"not isolated: no fresh sample from source {s} in time" for s in record.late]:
+            for warning in warnings:
                 if warning not in total["warnings"]:
                     total["warnings"].append(warning)
 
