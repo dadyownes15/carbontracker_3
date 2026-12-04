@@ -310,24 +310,16 @@ saves to another path.
 | Fixed intensity, no network | `intensity=` | `--intensity` |
 | Live grid data | `api_keys={"electricitymaps": KEY}` | `carbontracker init` |
 
-## Profiler mode
+## Measure energy per stage
 
-For short stages that run one after another, such as the steps of a
-pipeline. Each span waits for a fresh power reading at its start and end, so
-its neighbours' energy never mixes into it. The idle draw is measured once at
-the start and subtracted. The arguments below are the defaults.
+An `EnergyTracker` is a `CarbonTracker` without the grid: it measures the
+energy of spans, such as the stages of a pipeline, in joules and watts. It
+contacts no network service, reports no emissions, and has no epochs.
 
 ```python
-from carbontracker import CarbonTracker
+from carbontracker import EnergyTracker
 
-with CarbonTracker(
-    mode="profiler",
-    wait=True,
-    settle_s=0.0,
-    subtract_baseline=True,
-    baseline_w=None,
-    baseline_s=1.0,
-) as tracker:
+with EnergyTracker() as tracker:
     for item in batch:
         with tracker.span("pipeline"):
             with tracker.span("tokenize"):
@@ -336,72 +328,63 @@ with CarbonTracker(
                 out = model(tokens)
 ```
 
-With two items in the batch:
+With three items in the batch and `baseline_s=1.0`:
 
 ```
-CarbonTracker: profiler   Apple M2 Pro (ane) measured, Apple M2 Pro (gpu) measured, Apple M2 Pro (ram) measured, Apple M2 Pro (cpu) measured
-CarbonTracker: baseline   0.3 W
+CarbonTracker: power      Apple M2 Pro (system, cpu, gpu, ane, ram) measured
+CarbonTracker: baseline   12.0 W, measured over 1.00 s
 
-  Span               Duration     Waited   Dynamic     Gross    Power
-  -------------------------------------------------------------------
-  pipeline #1        350.5 ms    66.5 ms    1.76 J    1.86 J    5.0 W
-  ├─ tokenize         50.2 ms     8.5 ms    0.10 J    0.11 J    1.9 W
-  └─ forward         300.1 ms    12.8 ms    1.63 J    1.73 J    5.4 W
-  pipeline #2        350.1 ms    15.0 ms    2.03 J    2.14 J    5.8 W
-  ├─ tokenize         50.0 ms     1.7 ms    0.29 J    0.30 J    5.8 W
-  └─ forward         300.0 ms     1.9 ms    1.73 J    1.83 J    5.8 W
+  Span              Calls       Time     Energy  Above idle  Min power  Avg power  Max power
+  ------------------------------------------------------------------------------------------
+  pipeline              3   274.5 ms     3.75 J      0.45 J      1.4 W      1.6 W      1.9 W
+  ├─ tokenize           3    41.4 ms     0.57 J      0.07 J      1.2 W      1.6 W      2.0 W
+  └─ forward            3   232.9 ms     3.19 J      0.38 J      1.5 W      1.6 W      1.8 W
+
+  Time and energy add up every call. Power is energy over time:
+  min and max of a single call, avg over all calls.
+  Above idle is energy less the 12.0 W baseline; power is above idle.
 ```
 
-Each call is one row, under its parent. Siblings with the same name are
-numbered. Dynamic energy is above idle; gross adds the idle draw back.
-`tracker.session.spans` holds the same numbers summed per name.
+Each span is one row, its calls added up, under its parent. Without a
+baseline there is no `Above idle` column. `tracker.session.spans` holds the
+same numbers per span name.
 
-### Baseline and waiting
+### Options
 
-- **Baseline.** Before the first span, the profiler measures the idle draw
-  for `baseline_s` (1 s) and subtracts it from every span. What is left is
-  the energy the work itself added.
-- **Waiting.** A power counter only updates every so often. Without waiting,
-  two short spans inside one update get the same average and blur together.
-  With waiting, each span starts and ends on a fresh reading. That costs up to
-  one update interval per span, shown as `Waited`.
+It takes `CarbonTracker`'s measuring arguments (`components`, `power`,
+`cpu_power`, `gpu_power`, `devices_by_pid`, `update_interval`, `log_dir`,
+`project`, `name`, …), and these of its own. All are off by default.
 
-From our runs:
+| Option | Default | Does |
+|---|---|---|
+| `baseline_w` | `None` | An idle draw in watts, subtracted from every span |
+| `baseline_s` | `None` | Measure the idle draw for this many seconds at the start, and subtract it. Longer is steadier |
+| `wait` | `False` | Wait for a fresh reading at each span's start and end, so short spans don't blur together. Costs up to one update interval per span, shown as `Waited`. Concurrent spans never wait |
+| `sync_streams` | `False` | Before each span stops, wait for queued CUDA work, so the GPU's energy is billed to the span that queued it |
+| `settle_s` | `0.0` | Idle this long before each span, so every call starts from idle clocks. Slower, steadier |
+
+Give at most one of `baseline_w` and `baseline_s`.
+
+### Short spans
+
+A power counter only updates every so often: about 10 ms on Intel RAPL,
+100 ms on Apple silicon, 1 s for NVIDIA's energy counter. Two spans inside
+one update get the same average and blur together. For spans that short,
+turn on `wait=True` and a baseline: each span then starts and ends on a fresh
+reading, and the idle draw over the wait is taken out. From our runs:
 
 | Setup | Result |
 |---|---|
 | Apple M2 Pro, a 0.4 s idle span right after a 0.4 s busy one | Without waiting 2.66 W, as the busy span's energy leaked in. With waiting 0.43 W, the true idle draw |
-| Apple M2 Pro, 0.15 s busy stages | Waiting for one reading: 24 % low and 30 % high in two runs. Waiting for two, as the profiler does: within 1 % of the stage repeated alone |
+| Apple M2 Pro, 0.15 s busy stages | Waiting for one reading: 24 % low and 30 % high in two runs. Waiting for two, as `wait=True` does: within 1 % of the stage repeated alone |
 | NVIDIA, a simulated pipeline of four stages in 0.9 s | Without waiting 54 % off per stage on average. With waiting 13 %, in 3.9 s instead of 0.9 s |
 
-### Which mode
+Another way to measure a short stage is to repeat it inside one span and
+divide by the count.
 
-| | Tracker mode | Tracker mode, stage repeated | Profiler mode |
-|---|---|---|---|
-| Good for | Epochs, whole runs, servers | One short stage that can run alone | Short stages that must run in order |
-| Extra time | None | The repeats | Up to one counter read per span |
-| Short spans | Blur into each other | Sharp, after dividing by the repeats | Sharp |
-| Reports | Energy and emissions | Energy and emissions | Joules and watts only |
-| Spans | Any, may overlap | One stage at a time | One after another; concurrent spans don't wait |
-
-A short span is one shorter than the slowest counter's update interval: about
-10 ms on Intel RAPL, 100 ms on Apple silicon, 1 s for NVIDIA's energy
-counter.
-
-### Options
-
-| Option | Default | Does |
-|---|---|---|
-| `wait` | `True` | Wait for a fresh read at each span's start and end. `False` never waits, and short spans blur as in tracker mode. Concurrent spans, such as two requests at once, never wait |
-| `settle_s` | `0.0` | Idle this long before each span, so every call starts from idle clocks. Slower, steadier |
-| `subtract_baseline` | `True` | Subtract the idle draw. `False` reports everything measured in the span's window |
-| `baseline_w` | `None` | A known idle draw in watts. `None` measures it at the start |
-| `baseline_s` | `1.0` | How long the idle draw is measured at the start. Longer is steadier |
-
-Profiler mode measures the components only (CPU, GPU, RAM, neural engine),
-never a whole-system total, and contacts no network service. Other programs'
-load on the same devices counts towards a span, so profile on a quiet
-machine. `epoch_start()` and `predict()` are not available in it.
+`components="all"` includes a whole-system reading where there is one, which
+also carries the display, disks and other programs. Name the components,
+such as `components="cpu,gpu"`, to leave it out.
 
 ## License
 

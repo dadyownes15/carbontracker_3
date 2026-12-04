@@ -928,7 +928,7 @@ def test_it_never_exits_reads_input_or_restarts(tmp_path, monkeypatch):
 
 # AC/PY-1
 def test_the_package_exports_what_users_name():
-    names = {"CarbonTracker", "Session", "Span", "RunningSpan", "Source", "Usage", "Prediction", "ProfilerSpanReport", "Report",
+    names = {"CarbonTracker", "EnergyTracker", "Session", "Span", "RunningSpan", "Source", "Usage", "Prediction", "ProfilerSpanReport", "Report",
              "TrackingError", "report", "track"}
     assert set(carbontracker.__all__) == names
     for name in names:

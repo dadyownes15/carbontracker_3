@@ -22,7 +22,6 @@ arguments say where the grid is and what draw to assume.
 from __future__ import annotations
 
 import atexit
-import dataclasses
 import functools
 import inspect
 import os
@@ -32,7 +31,6 @@ import weakref
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import _native
-from . import profiler as _profiler
 from .types import Prediction, Session, Source, _prediction, _session
 from .spans import RunningSpan, Span, innermost, untracked
 
@@ -61,7 +59,225 @@ REMOVED = {
 """Arguments of 2.4.7 that are gone, and what to use instead."""
 
 
-class CarbonTracker:
+class _Run:
+    """What ``CarbonTracker`` and ``EnergyTracker`` share: probing and
+    starting the run, its spans, stopping, and error handling."""
+
+    def __init__(
+        self,
+        *,
+        components: str,
+        devices_by_pid: bool,
+        update_interval: float,
+        ignore_errors: bool,
+        log_dir: Optional[str],
+        log_file_prefix: str,
+        project: Optional[str],
+        name: Optional[str],
+        verbose: int,
+        pue: float,
+    ):
+        if project is not None and not isinstance(project, str):
+            raise ValueError(f"project must be a string such as 'saintslab/codeq', got {project!r}")
+        if name is not None and not (
+            isinstance(name, str) and name.strip() and all(ch.isprintable() or ch == " " for ch in name)
+        ):
+            raise ValueError(f"name must be text with no control characters, got {name!r}")
+        self.components = components
+        self.devices_by_pid = devices_by_pid
+        self.update_interval = update_interval
+        self.ignore_errors = ignore_errors
+        self.log_dir = log_dir
+        self.log_file_prefix = log_file_prefix
+        self.project = project
+        self.name = name
+        self.verbose = verbose
+        self._pue = pue
+        self.deleted = False
+        self.session: Optional[Session] = None
+        """The ``Session``, once tracking has stopped."""
+
+        self._tracking = False
+        self._forked = False
+        self._epoch: Optional[int] = None
+        """The open epoch's span id."""
+        self.sources: Dict[str, Source] = {}
+        """The power sources measured, by id: those ``components`` leaves,
+        with the ids ``session.sources`` uses. Empty if tracking could not
+        start."""
+        self._native = None
+
+    def _begin(self, **native) -> None:
+        """Probe this host and start measuring; ``native`` holds the
+        arguments only one kind of run sets."""
+        try:
+            self._native = self._start(**native)
+            self.sources = {id: Source(**source) for id, source in self._native.sources().items()}
+            self._started()
+            self._tracking = True
+            _live.add(self)
+        except ValueError:
+            raise
+        except Exception as e:
+            self._handle_error(e)
+
+    def _started(self) -> None:
+        """Called once measuring has started, before the constructor returns."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exception) -> None:
+        # Stopped even on an exception, which is not swallowed.
+        self.stop()
+
+    def span(self, name: str, parent: Optional[RunningSpan] = None, *, sources=None) -> Span:
+        """Measure part of your code as a named span.
+
+        The span starts on each ``with``, each call of a decorated function,
+        or ``start()``. It nests under ``parent`` if given, else the innermost
+        span running here, else the open epoch.
+
+        Args:
+            name: shown in the log files, e.g. ``"eval"``. ``"epoch"`` is
+                taken by the epochs.
+            parent: the span to nest under, instead of the default.
+            sources: the power sources the span bills: domain names
+                (``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"``, ``"system"``), or
+                ``Source``s from ``.sources``, one or a list. ``None`` bills
+                every source. A domain not measured selects nothing.
+
+        Raises:
+            ValueError: for the name ``"epoch"``, or an invalid ``sources``,
+                whatever ``ignore_errors`` says.
+            RuntimeError: on starting, once tracking has stopped. A decorated
+                function then runs untracked instead.
+        """
+        if name == EPOCH:
+            raise ValueError(f"{EPOCH!r} is the epochs' span name; choose another")
+        return Span(self, name, parent, self._selection(sources))
+
+    def stop(self) -> Optional[Session]:
+        """Stop tracking and return the ``Session``; calling it again returns
+        the same one."""
+        if self.deleted:
+            return self.session
+        try:
+            # An open epoch is closed when the session stops.
+            self._epoch = None
+            self._delete(self._ended())
+        except Exception as e:
+            self._handle_error(e)
+        return self.session
+
+    def _ended(self) -> str:
+        """How the run ended, when ``stop()`` ends it."""
+        return "completed"
+
+    def _epochs_done(self) -> Optional[int]:
+        return None
+
+    def _start(self, **native):
+        """Start the native run; it prints what is measured."""
+        native = _native.Tracker(
+            components=self.components,
+            interval=float(self.update_interval),
+            pue=float(self._pue),
+            devices_by_pid=self.devices_by_pid,
+            log_dir=os.fspath(self.log_dir) if self.log_dir is not None else None,
+            log_file_prefix=self.log_file_prefix,
+            project=self.project,
+            name=self.name,
+            verbose=self.verbose,
+            write=_writer(),
+            **native,
+        )
+        for warning in native.warnings():
+            print(f"{_native.PREFIX}{warning}", file=sys.stderr, flush=True)
+        return native
+
+    def _selection(self, sources) -> Dict[str, List[str]]:
+        """``sources`` as the native span's keywords."""
+        if sources is None:
+            return {}
+        domains = ", ".join(_DOMAINS)
+
+        def refuse(why: str) -> ValueError:
+            return ValueError(f"sources={sources!r}: {why}; name domains ({domains}) or Sources from .sources")
+
+        if isinstance(sources, (str, Source)):
+            chosen = [sources]
+        else:
+            try:
+                chosen = list(sources)
+            except TypeError:
+                raise refuse("not a domain name, a Source or an iterable of them") from None
+        if not chosen:
+            raise refuse("selects nothing")
+        if all(isinstance(source, str) for source in chosen):
+            for name in chosen:
+                if name not in _DOMAINS:
+                    is_id = name in self.sources
+                    raise refuse(f"{name!r} is a source id, not a domain; pass the Source" if is_id else f"{name!r} is not a domain")
+            return {"domains": chosen}
+        if all(isinstance(source, Source) for source in chosen):
+            for source in chosen:
+                if source.kind != "power":
+                    raise refuse(f"{source.label!r} is an intensity source; each power source brings its own")
+                # Sources compare by value, so only identity tells this run's apart.
+                if self.sources.get(source.id) is not source:
+                    raise refuse(f"{source.label!r} is not one of this run's sources; take it from .sources")
+            return {"sources": [source.id for source in chosen]}
+        if all(isinstance(source, (str, Source)) for source in chosen):
+            raise refuse("mixes domain names and Sources")
+        raise refuse("holds something that is neither a domain name nor a Source")
+
+    def _start_span(self, name: str, parent: Optional[RunningSpan], selection: Dict[str, List[str]]) -> RunningSpan:
+        if self._forked:
+            return untracked(self, name)
+        if not self._tracking:
+            raise RuntimeError("tracking has stopped")
+        parent = parent or innermost(self)
+        parent_id = parent.id if parent is not None else self._epoch
+        return RunningSpan(self._native, self, self._open(name, parent_id, selection), name)
+
+    def _open(self, name: str, parent: Optional[int], selection: Dict[str, List[str]]) -> int:
+        return self._native.start_span(name, parent, **selection)
+
+    def _stop_span(self, id: int, work) -> None:
+        self._native.stop_span(id, work)
+
+    def _delete(self, ended: str):
+        self._finished(self._native.stop(ended, self._epochs_done()))
+
+    def _finished(self, raw: dict) -> None:
+        """Tracking has stopped: keep the session."""
+        self.session = self._report(raw)
+        self.deleted = True
+        self._tracking = False
+        _live.discard(self)
+
+    def _report(self, raw: dict) -> Session:
+        return _session(raw)
+
+    def _handle_error(self, error):
+        if self.ignore_errors:
+            err_str = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+            print(f"{_native.PREFIX}{_native.ignored_error(err_str)}", flush=True)
+            # Stop monitoring but continue training.
+            self.deleted = True
+            self._tracking = False
+            _live.discard(self)
+            if self._native is not None:
+                try:
+                    self._finished(self._native.stop("failed", self._epochs_done()))
+                except Exception:
+                    pass
+        else:
+            raise TrackingError(f"tracking failed: {error}") from error
+
+
+class CarbonTracker(_Run):
     """The main interface for starting, stopping and reporting through carbontracker.
 
     Args:
@@ -104,8 +320,7 @@ class CarbonTracker:
         gpu_power: new in 3.0.0. The GPU's draw in watts; the rest is measured.
         intensity: new in 3.0.0. A fixed grid intensity in gCO2eq/kWh; no
             network.
-        pue: new in 3.0.0. Power usage effectiveness; 2.4.7's 1.58 by default,
-            1 in profiler mode.
+        pue: new in 3.0.0. Power usage effectiveness; 2.4.7's 1.58 by default.
         project: new in 3.0.0. The project the run belongs to: parts of
             letters, digits, ``.``, ``_`` and ``-`` joined by ``/``, e.g.
             ``"saintslab/codeq"``. Written into the record; a run with a
@@ -114,12 +329,6 @@ class CarbonTracker:
         name: new in 3.0.0. The run's name, for people: written into the
             record and shown by ``carbontracker report`` instead of the
             command.
-        mode: new in 3.0.0. ``"tracker"``, or ``"profiler"`` for short spans
-            that run in order: electricity only, each span isolated by waiting
-            for reads and subtracting the idle draw.
-        sync_streams, wait, settle_s, subtract_baseline, baseline_w,
-            baseline_s: new in 3.0.0, profiler mode only; see
-            ``carbontracker.profiler.Settings``.
 
     Raises:
         ValueError: an invalid or conflicting argument, whatever
@@ -166,52 +375,19 @@ class CarbonTracker:
         pue: Optional[float] = None,
         project: Optional[str] = None,
         name: Optional[str] = None,
-        mode: str = "tracker",
-        sync_streams: Optional[bool] = None,
-        wait: Optional[bool] = None,
-        settle_s: Optional[float] = None,
-        subtract_baseline: Optional[bool] = None,
-        baseline_w: Optional[float] = None,
-        baseline_s: Optional[float] = None,
         **removed,
     ):
         for argument in removed:
             if argument in REMOVED:
                 raise TypeError(f"{argument} was removed in carbontracker 3: {REMOVED[argument]}")
             raise TypeError(f"CarbonTracker() got an unexpected keyword argument {argument!r}")
-        if project is not None and not isinstance(project, str):
-            raise ValueError(f"project must be a string such as 'saintslab/codeq', got {project!r}")
-        if name is not None and not (
-            isinstance(name, str) and name.strip() and all(ch.isprintable() or ch == " " for ch in name)
-        ):
-            raise ValueError(f"name must be text with no control characters, got {name!r}")
         if stop_and_confirm:
             raise TypeError(f"stop_and_confirm was removed in carbontracker 3: {REMOVED['stop_and_confirm']}")
-        measuring = dict(
-            sync_streams=sync_streams, wait=wait, settle_s=settle_s,
-            subtract_baseline=subtract_baseline, baseline_w=baseline_w, baseline_s=baseline_s,
+        super().__init__(
+            components=components, devices_by_pid=devices_by_pid, update_interval=update_interval,
+            ignore_errors=ignore_errors, log_dir=log_dir, log_file_prefix=log_file_prefix,
+            project=project, name=name, verbose=verbose, pue=PUE_2023 if pue is None else pue,
         )
-        if mode not in ("tracker", "profiler"):
-            raise ValueError(f"mode must be 'tracker' or 'profiler', got {mode!r}")
-        self._profiling: Optional[_profiler.Settings] = None
-        if mode == "tracker":
-            for setting, value in measuring.items():
-                if value is not None:
-                    raise ValueError(f"{setting} is a profiler setting: give it with mode='profiler'")
-        else:
-            given = dict(
-                epochs=epochs is not None, epochs_before_pred=epochs_before_pred != 1,
-                monitor_epochs=monitor_epochs != -1, zone=zone is not None, country=country is not None,
-                coordinates=coordinates is not None, global_=global_, intensity=intensity is not None,
-                api_keys=api_keys is not None,
-            )
-            _profiler.refused([name for name, is_given in given.items() if is_given])
-            self._profiling = _profiler.settings(measuring)
-            # Electricity only: the world-average grid is offline, and nothing bills it.
-            global_ = True
-        if pue is None:
-            # The device's own draw when profiling; the data centre's otherwise.
-            pue = 1.0 if mode == "profiler" else PUE_2023
         if epochs is not None and epochs < 0:
             raise ValueError("epochs cannot be negative")
         if decimal_precision < 0:
@@ -233,60 +409,33 @@ class CarbonTracker:
         self.epochs = epochs
         self.epochs_before_pred = epochs_before_pred
         self.monitor_epochs = monitor_epochs
-        self.update_interval = update_interval
         self.interpretable = interpretable
-        self.ignore_errors = ignore_errors
-        self.components = components
-        self.devices_by_pid = devices_by_pid
-        self.log_dir = log_dir
-        self.log_file_prefix = log_file_prefix
-        self.project = project
-        self.name = name
-        self.verbose = verbose
         self.decimal_precision = decimal_precision
         self.api_keys = api_keys
-        self._where = dict(zone=zone, country=country, coordinates=coordinates, global_=global_)
-        self._stated = dict(power=power, cpu_power=cpu_power, gpu_power=gpu_power, intensity=intensity)
-        self._pue = pue
-        self.deleted = False
         self.epoch_counter = 0
-        self.session: Optional[Session] = None
-        """The ``Session``, once tracking has stopped."""
-
-        self._tracking = False
-        self._forked = False
-        self._epoch: Optional[int] = None
-        """The open epoch's span id."""
-        self.sources: Dict[str, Source] = {}
-        """The power sources this tracker measures, by id: those ``components``
-        leaves, with the ids ``session.sources`` uses. Empty if tracking
-        could not start."""
-        self._native = None
-        self._profiler: Optional[_profiler.Profiler] = None
-        try:
-            self._native = self._start()
-            self.sources = {id: Source(**source) for id, source in self._native.sources().items()}
-            if self._profiling is not None:
-                self._profiler = _profiler.Profiler(self._native, self._profiling)
-                self._profiler.calibrate()
-            self._tracking = True
-            _live.add(self)
-        except ValueError:
-            raise
-        except Exception as e:
-            self._handle_error(e)
+        self._begin(
+            zone=zone,
+            country=country,
+            coordinates=tuple(map(float, coordinates)) if coordinates is not None else None,
+            global_=global_,
+            power=power,
+            cpu_power=cpu_power,
+            gpu_power=gpu_power,
+            intensity=intensity,
+            api_keys=api_keys,
+            epochs=epochs,
+            epochs_before_pred=epochs_before_pred,
+            monitor_epochs=max(monitor_epochs, 0),
+            decimal_precision=decimal_precision,
+            interpretable=interpretable,
+            profiler=False,
+        )
 
     def __enter__(self) -> CarbonTracker:
         return self
 
-    def __exit__(self, *_exception) -> None:
-        # Stopped even on an exception, which is not swallowed.
-        self.stop()
-
     def epoch_start(self):
         """Starts tracking energy consumption for current epoch. Call in the beginning of training loop."""
-        if self._profiling is not None:
-            raise ValueError("a profiler run has no epochs: use spans")
         if self.epochs is None:
             raise ValueError("epoch_start() needs the number of epochs: CarbonTracker(epochs=...)")
         if self.deleted:
@@ -311,33 +460,6 @@ class CarbonTracker:
         except Exception as e:
             self._handle_error(e)
 
-    def span(self, name: str, parent: Optional[RunningSpan] = None, *, sources=None) -> Span:
-        """New in 3.0.0. Measure part of your code as a named span.
-
-        The span starts on each ``with``, each call of a decorated function,
-        or ``start()``. It nests under ``parent`` if given, else the innermost
-        span running here, else the open epoch.
-
-        Args:
-            name: shown in the log files, e.g. ``"eval"``. ``"epoch"`` is
-                taken by the epochs.
-            parent: the span to nest under, instead of the default.
-            sources: the power sources the span bills: domain names
-                (``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"``, ``"system"``), or
-                ``Source``s from ``tracker.sources``, one or a list. ``None``
-                bills every source. A domain this tracker does not measure
-                selects nothing.
-
-        Raises:
-            ValueError: for the name ``"epoch"``, or an invalid ``sources``,
-                whatever ``ignore_errors`` says.
-            RuntimeError: on starting, once tracking has stopped. A decorated
-                function then runs untracked instead.
-        """
-        if name == EPOCH:
-            raise ValueError(f"{EPOCH!r} is the epochs' span name; choose another")
-        return Span(self, name, parent, self._selection(sources))
-
     def predict(self, epochs: Optional[int] = None) -> Optional[Prediction]:
         """New in 3.0.0. What the whole run is expected to cost, from the epochs
         measured so far, scaled to ``epochs`` (by default, the planned ones);
@@ -348,8 +470,6 @@ class CarbonTracker:
             ValueError: without ``epochs`` here or on the tracker.
             RuntimeError: once tracking has stopped.
         """
-        if self._profiling is not None:
-            raise ValueError("a profiler run predicts nothing")
         epochs = epochs if epochs is not None else self.epochs
         if epochs is None:
             raise ValueError("predict() needs a number of epochs: predict(epochs) or CarbonTracker(epochs=...)")
@@ -360,154 +480,13 @@ class CarbonTracker:
         """Ensure that tracker is stopped and deleted. E.g. use with early
         stopping, where not all monitor_epochs have been run. Returns the
         ``Session``; calling it again returns the same one."""
-        if self.deleted:
-            return self.session
-        try:
-            # An open epoch is closed when the session stops.
-            self._epoch = None
-            self._delete("interrupted" if self.epochs is not None else "completed")
-        except Exception as e:
-            self._handle_error(e)
-        return self.session
+        return super().stop()
 
-    def _start(self):
-        """Probe this host and start measuring; the run prints what is measured."""
-        native = _native.Tracker(
-            zone=self._where["zone"],
-            country=self._where["country"],
-            coordinates=tuple(map(float, self._where["coordinates"])) if self._where["coordinates"] is not None else None,
-            global_=self._where["global_"],
-            **self._stated,
-            components=self.components,
-            interval=float(self.update_interval),
-            pue=float(self._pue),
-            api_keys=self.api_keys,
-            devices_by_pid=self.devices_by_pid,
-            log_dir=os.fspath(self.log_dir) if self.log_dir is not None else None,
-            log_file_prefix=self.log_file_prefix,
-            project=self.project,
-            name=self.name,
-            epochs=self.epochs,
-            epochs_before_pred=self.epochs_before_pred,
-            monitor_epochs=max(self.monitor_epochs, 0),
-            verbose=self.verbose,
-            decimal_precision=self.decimal_precision,
-            interpretable=self.interpretable,
-            profiler=self._profiling is not None,
-            write=_writer(),
-        )
-        for warning in native.warnings():
-            print(f"{_native.PREFIX}{warning}", file=sys.stderr, flush=True)
-        return native
-
-    def _selection(self, sources) -> Dict[str, List[str]]:
-        """``sources`` as the native span's keywords."""
-        if sources is None:
-            return {}
-        domains = ", ".join(_DOMAINS)
-
-        def refuse(why: str) -> ValueError:
-            return ValueError(f"sources={sources!r}: {why}; name domains ({domains}) or Sources from tracker.sources")
-
-        if isinstance(sources, (str, Source)):
-            chosen = [sources]
-        else:
-            try:
-                chosen = list(sources)
-            except TypeError:
-                raise refuse("not a domain name, a Source or an iterable of them") from None
-        if not chosen:
-            raise refuse("selects nothing")
-        if all(isinstance(source, str) for source in chosen):
-            for name in chosen:
-                if name not in _DOMAINS:
-                    is_id = name in self.sources
-                    raise refuse(f"{name!r} is a source id, not a domain; pass the Source" if is_id else f"{name!r} is not a domain")
-            return {"domains": chosen}
-        if all(isinstance(source, Source) for source in chosen):
-            for source in chosen:
-                if source.kind != "power":
-                    raise refuse(f"{source.label!r} is an intensity source; each power source brings its own")
-                # Sources compare by value, so only identity tells this tracker's apart.
-                if self.sources.get(source.id) is not source:
-                    raise refuse(f"{source.label!r} is not one of this tracker's sources; take it from tracker.sources")
-            return {"sources": [source.id for source in chosen]}
-        if all(isinstance(source, (str, Source)) for source in chosen):
-            raise refuse("mixes domain names and Sources")
-        raise refuse("holds something that is neither a domain name nor a Source")
-
-    def _start_span(self, name: str, parent: Optional[RunningSpan], selection: Dict[str, List[str]]) -> RunningSpan:
-        if self._forked:
-            return untracked(self, name)
-        if not self._tracking:
-            raise RuntimeError("tracking has stopped")
-        parent = parent or innermost(self)
-        parent_id = parent.id if parent is not None else self._epoch
-        if self._profiler is not None:
-            id = self._profiler.start(name, parent_id, selection)
-        else:
-            id = self._native.start_span(name, parent_id, **selection)
-        return RunningSpan(self._native, self, id, name)
-
-    def _stop_span(self, id: int, work) -> None:
-        if self._profiler is not None:
-            self._profiler.stop(id, work)
-        else:
-            self._native.stop_span(id, work)
-
-    def _delete(self, ended: str):
-        self._finished(self._native.stop(ended, self._epochs_done()))
+    def _ended(self) -> str:
+        return "interrupted" if self.epochs is not None else "completed"
 
     def _epochs_done(self) -> Optional[int]:
         return self.epoch_counter if self.epochs is not None else None
-
-    def _finished(self, raw: dict) -> None:
-        """Tracking has stopped: keep the session."""
-        self.session = _session(raw)
-        if self._profiler is not None:
-            self.session = self._profiled(raw, self.session)
-        self.deleted = True
-        self._tracking = False
-        _live.discard(self)
-
-    def _profiled(self, raw: dict, session: Session) -> Session:
-        """The session with each span name's report and no emissions; prints
-        the table."""
-        baseline = self._profiler.baseline(raw["spans"])
-        spans = self._profiler.reports(raw["spans"], baseline)
-        electricity = lambda usage: dataclasses.replace(usage, emissions_g=None)  # noqa: E731
-        session = dataclasses.replace(
-            session,
-            total=electricity(session.total),
-            claimed=electricity(session.claimed),
-            unclaimed=electricity(session.unclaimed),
-            per_source={id: electricity(usage) for id, usage in session.per_source.items()},
-            intensities={},
-            spans=spans,
-            baseline_w=baseline,
-        )
-        if self.verbose > 0:
-            sources = [f"{source.label} {source.fidelity}" for source in session.sources.values() if source.kind == "power"]
-            write = _writer()
-            for line in _profiler.table(_native.PREFIX, sources, baseline, self._profiler.calls):
-                write(line)
-        return session
-
-    def _handle_error(self, error):
-        if self.ignore_errors:
-            err_str = "".join(traceback.format_exception(type(error), error, error.__traceback__))
-            print(f"{_native.PREFIX}{_native.ignored_error(err_str)}", flush=True)
-            # Stop monitoring but continue training.
-            self.deleted = True
-            self._tracking = False
-            _live.discard(self)
-            if self._native is not None:
-                try:
-                    self._finished(self._native.stop("failed", self._epochs_done()))
-                except Exception:
-                    pass
-        else:
-            raise TrackingError(f"tracking failed: {error}") from error
 
 
 def track(function=None, /, **keywords):
