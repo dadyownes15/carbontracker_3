@@ -6,7 +6,7 @@ import time
 import pytest
 from conftest import PINNED
 
-from carbontracker import CarbonTracker, EnergyTracker
+from carbontracker import CarbonTracker
 
 TWO_DEVICES = dict(global_=True, intensity=100.0, cpu_power=20.0, gpu_power=50.0, components="cpu,gpu", update_interval=0.05)
 """A stated CPU and a stated GPU at a fixed intensity: no hardware read for them, no network."""
@@ -186,7 +186,7 @@ def test_a_domain_the_host_lacks_runs_cuts_nothing_and_warns(tmp_path):
 
 # AC/PY-54
 def test_a_profiled_span_bills_what_its_sources_select(tmp_path):
-    with EnergyTracker(verbose=0, log_dir=tmp_path, gpu_power=10.0, components="gpu") as tracker:
+    with CarbonTracker(mode="profiler", verbose=0, log_dir=tmp_path, gpu_power=10.0, components="gpu") as tracker:
         with tracker.span("decode", sources="gpu"):
             pass
 

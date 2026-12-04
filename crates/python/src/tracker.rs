@@ -111,6 +111,7 @@ impl Tracker {
             return Err(invalid("power is the whole machine's draw, so it can't be given with cpu_power or gpu_power"));
         }
         let measure = components.parse::<Measure>().map_err(|error| invalid(format!("components: {error}")))?;
+        let measure = if profiler { profiler::measure(measure) } else { measure };
         let probe = ProbeConfig {
             measure,
             grid: GridConfig {

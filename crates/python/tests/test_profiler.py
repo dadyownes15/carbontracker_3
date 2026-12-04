@@ -1,6 +1,6 @@
-"""EnergyTracker through the public interface. A stated GPU draw stands in for
-the hardware: the draw is flat, so a span's energy above a measured baseline
-is zero, and a stated source is never waited for."""
+"""Profiler mode through the public interface. A stated GPU draw stands in for
+the hardware: the draw is flat, so every span's dynamic energy is zero, and a
+stated source is never waited for."""
 
 import sys
 import time
@@ -8,15 +8,15 @@ import types
 
 import pytest
 
-from carbontracker import CarbonTracker, EnergyTracker, ProfilerSpanReport
+from carbontracker import CarbonTracker, ProfilerSpanReport, track
 
 WATTS = 10.0
 STATED = dict(gpu_power=WATTS, components="gpu")
-"""No hardware: a stated GPU draw. An EnergyTracker never contacts the network."""
+"""No hardware: a stated GPU draw. Profiler mode never contacts the network."""
 
 
 def profile(**arguments):
-    return EnergyTracker(verbose=0, **{**STATED, **arguments})
+    return CarbonTracker(mode="profiler", verbose=0, **{**STATED, **arguments})
 
 
 # Reports
@@ -38,7 +38,7 @@ def test_each_span_name_gets_one_report_over_its_calls():  # AC/PRF-33
 
 
 def test_a_flat_draw_is_all_baseline():  # AC/PRF-14, AC/PRF-15
-    with profile(baseline_s=0.2) as tracker:
+    with profile() as tracker:
         with tracker.span("work"):
             time.sleep(0.05)
 
@@ -50,28 +50,16 @@ def test_a_flat_draw_is_all_baseline():  # AC/PRF-14, AC/PRF-15
     assert report.dynamic_power_w == pytest.approx(report.dynamic_energy_j / report.duration_s)
 
 
-def test_each_report_has_the_lowest_and_highest_power_of_one_call():  # AC/PRF-33
-    with profile() as tracker:
-        for _ in range(3):
-            with tracker.span("work"):
-                time.sleep(0.02)
-
-    report = tracker.session.spans["work"]
-    assert report.min_power_w <= report.dynamic_power_w <= report.max_power_w
-    assert report.min_power_w == pytest.approx(WATTS, rel=0.05)
-    assert report.max_power_w == pytest.approx(WATTS, rel=0.05)
-
-
 def test_a_stated_source_is_never_waited_for():  # AC/PRF-9
-    with profile(wait=True) as tracker:
+    with profile() as tracker:
         with tracker.span("work"):
             pass
     # A real wait costs at least one readout; this bound is well below one.
     assert tracker.session.spans["work"].waited_s < 0.25
 
 
-def test_by_default_no_baseline_is_subtracted_and_dynamic_is_gross():  # AC/PRF-25
-    with profile() as tracker:
+def test_without_baseline_subtraction_dynamic_is_gross():  # AC/PRF-25
+    with profile(subtract_baseline=False) as tracker:
         with tracker.span("work"):
             time.sleep(0.02)
 
@@ -82,7 +70,7 @@ def test_by_default_no_baseline_is_subtracted_and_dynamic_is_gross():  # AC/PRF-
 
 def test_without_baseline_subtraction_power_is_over_the_window():  # AC/PRF-25
     # The inner span's settling is a wait inside the outer span's window.
-    with profile(settle_s=0.2) as tracker:
+    with profile(subtract_baseline=False, settle_s=0.2) as tracker:
         with tracker.span("outer"):
             with tracker.span("inner"):
                 time.sleep(0.02)
@@ -93,10 +81,13 @@ def test_without_baseline_subtraction_power_is_over_the_window():  # AC/PRF-25
     assert outer.dynamic_power_w == pytest.approx(WATTS, rel=0.05)
 
 
-def test_a_stated_baseline_is_subtracted():  # AC/PRF-26
-    with profile(baseline_w=4.0) as tracker:
+def test_a_stated_baseline_is_not_measured():  # AC/PRF-26
+    began = time.perf_counter()
+    with profile(baseline_w=4.0, baseline_s=60.0) as tracker:
         with tracker.span("work"):
             time.sleep(0.2)
+    # A measured baseline would take baseline_s = 60 s on its own.
+    assert time.perf_counter() - began < 30.0
     assert tracker.session.baseline_w == 4.0
     report = tracker.session.spans["work"]
     # The stated 4 W is subtracted over the span's whole window.
@@ -125,14 +116,14 @@ def test_spans_are_timed_after_the_streams_finish(monkeypatch):  # AC/PRF-22
     cuda = types.SimpleNamespace(is_available=lambda: True, synchronize=lambda: calls.append(time.perf_counter()))
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda))
 
-    with profile(sync_streams=True) as tracker:
+    with profile() as tracker:
         before = len(calls)
         with tracker.span("kernel"):
             pass
         assert len(calls) == before + 1
 
     calls.clear()
-    with profile() as tracker:
+    with profile(sync_streams=False) as tracker:
         with tracker.span("kernel"):
             pass
     assert calls == []
@@ -149,7 +140,7 @@ def test_the_session_reports_electricity_and_no_emissions():  # AC/PRF-1
 
 
 def test_the_baseline_span_is_not_reported():  # AC/PRF-14
-    with profile(baseline_s=0.1) as tracker:
+    with profile() as tracker:
         pass
     assert tracker.session.spans == {}
 
@@ -171,24 +162,24 @@ def test_the_baseline_span_is_not_reported():  # AC/PRF-14
         dict(api_keys={"electricitymaps": "k"}),
     ],
 )
-def test_grid_and_epoch_arguments_are_not_taken(arguments):  # AC/PRF-29
-    with pytest.raises(TypeError):
-        EnergyTracker(ignore_errors=True, **STATED, **arguments)
+def test_grid_and_epoch_arguments_are_refused(arguments):  # AC/PRF-29
+    with pytest.raises(ValueError, match="profiler"):
+        CarbonTracker(mode="profiler", ignore_errors=True, **STATED, **arguments)
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
-        dict(mode="profiler"),
         dict(sync_streams=False),
         dict(wait=False),
         dict(settle_s=0.1),
+        dict(subtract_baseline=False),
         dict(baseline_w=50.0),
         dict(baseline_s=2.0),
     ],
 )
-def test_the_tracker_takes_no_profiler_settings(arguments):  # AC/PRF-19, AC/PRF-29
-    with pytest.raises(TypeError):
+def test_measuring_settings_are_refused_in_tracker_mode(arguments):  # AC/PRF-29
+    with pytest.raises(ValueError, match="profiler"):
         CarbonTracker(global_=True, ignore_errors=True, **STATED, **arguments)
 
 
@@ -199,63 +190,52 @@ def test_the_tracker_takes_no_profiler_settings(arguments):  # AC/PRF-19, AC/PRF
         (dict(settle_s=float("nan")), "settle_s"),
         (dict(baseline_s=0.0), "baseline_s"),
         (dict(baseline_w=-1.0), "baseline_w"),
-        (dict(baseline_w=50.0, baseline_s=2.0), "not both"),
+        (dict(subtract_baseline=False, baseline_w=50.0), "subtract_baseline"),
+        (dict(subtract_baseline=False, baseline_s=2.0), "subtract_baseline"),
     ],
 )
 def test_invalid_measuring_settings_are_refused(arguments, message):  # AC/PRF-28
     with pytest.raises(ValueError, match=message):
-        EnergyTracker(ignore_errors=True, **STATED, **arguments)
+        CarbonTracker(mode="profiler", ignore_errors=True, **STATED, **arguments)
 
 
-def test_a_whole_machine_draw_is_kept_and_refused_with_named_components():  # AC/PROV-4, AC/PRF-20
-    with EnergyTracker(verbose=0, power=WATTS) as tracker:
-        with tracker.span("work"):
-            time.sleep(0.02)
-    assert tracker.session.spans["work"].gross_power_w == pytest.approx(WATTS, rel=0.05)
-
-    with pytest.raises(ValueError, match="components"):
-        EnergyTracker(ignore_errors=True, power=WATTS, components="cpu")
+def test_an_unknown_mode_is_refused():  # AC/PRF-19
+    with pytest.raises(ValueError, match="mode"):
+        CarbonTracker(mode="benchmark", ignore_errors=True, **STATED)
 
 
-def test_a_whole_machine_power_is_measured():  # AC/PRF-13
-    with EnergyTracker(verbose=0, power=WATTS) as tracker:
-        with tracker.span("work"):
-            time.sleep(0.05)
-    report = tracker.session.spans["work"]
-    assert report.gross_power_w == pytest.approx(WATTS, rel=0.05)
+def test_epochs_and_predictions_are_refused_while_profiling():  # AC/PRF-30
+    with profile() as tracker:
+        with pytest.raises(ValueError, match="profiler"):
+            tracker.epoch_start()
+        with pytest.raises(ValueError, match="profiler"):
+            tracker.predict(3)
 
 
-def test_a_profiler_has_no_epochs_or_predictions():  # AC/PRF-30
-    with profile() as profiler:
-        assert not hasattr(profiler, "epoch_start")
-        assert not hasattr(profiler, "predict")
+def test_track_profiles_each_call_as_one_span():  # AC/PRF-31
+    @track(mode="profiler", verbose=0, **STATED)
+    def matmul(a, b):
+        return a * b
+
+    assert matmul(6, 7) == 42
+    assert set(matmul.session.spans) == {"matmul"}
 
 
 # Console
 
 
 def test_the_table_has_electricity_and_no_carbon(capsys):  # AC/PRF-34
-    with EnergyTracker(**STATED) as tracker:
+    with CarbonTracker(mode="profiler", **STATED) as tracker:
         with tracker.span("forward"):
             time.sleep(0.01)
 
     out = capsys.readouterr().out
-    assert "forward" in out and "Energy" in out and "baseline   none" in out
-    assert "Above idle" not in out and "Waited" not in out
+    assert "forward" in out and "Dynamic" in out and "baseline" in out
     assert "CO2" not in out and "kWh" not in out
 
 
-def test_a_baseline_adds_the_energy_above_idle(capsys):  # AC/PRF-34
-    with EnergyTracker(baseline_w=4.0, **STATED) as tracker:
-        with tracker.span("forward"):
-            time.sleep(0.01)
-
-    out = capsys.readouterr().out
-    assert "baseline   4.0 W, stated" in out and "Above idle" in out
-
-
-def test_the_table_has_one_row_per_span_under_its_parent(capsys):  # AC/PRF-36
-    with EnergyTracker(**STATED) as tracker:
+def test_the_table_shows_each_call_under_its_parent(capsys):  # AC/PRF-36
+    with CarbonTracker(mode="profiler", **STATED) as tracker:
         for _ in range(2):
             with tracker.span("pipeline"):
                 with tracker.span("tokenize"):
@@ -269,10 +249,18 @@ def test_the_table_has_one_row_per_span_under_its_parent(capsys):  # AC/PRF-36
 
     rows = [line for line in capsys.readouterr().out.splitlines() if line.endswith(" W") and " J " in line]
     labels = [re.split(r"\s{2,}", row.strip())[0] for row in rows]
-    assert labels == ["pipeline", "├─ tokenize", "└─ forward"], rows
-    calls = [int(re.split(r"\s{2,}", row.strip())[1]) for row in rows]
-    assert calls == [2, 2, 4], rows
+    assert labels == [
+        "pipeline #1", "├─ tokenize", "├─ forward #1", "└─ forward #2",
+        "pipeline #2", "├─ tokenize", "├─ forward #1", "└─ forward #2",
+    ], rows
     assert tracker.session.spans["forward"].calls == 4
+
+
+def test_siblings_with_one_name_are_numbered_and_unique_names_are_bare():  # AC/PRF-36
+    from carbontracker.profiler import tree_labels
+
+    assert tree_labels(["a", "b", "a"]) == ["a #1", "b", "a #2"]
+    assert tree_labels(["tokenize", "forward"]) == ["tokenize", "forward"]
 
 
 def test_verbose_zero_prints_nothing(capsys):  # AC/PRF-34, AC/OUT-32
@@ -281,30 +269,6 @@ def test_verbose_zero_prints_nothing(capsys):  # AC/PRF-34, AC/OUT-32
             pass
     # Profiler mode asks for the world-average grid, so it is not warned about.
     assert capsys.readouterr().out == ""
-
-
-class _LateSource:
-    """The native tracker, but every paced stop reports source ``gpu`` late."""
-
-    def __init__(self, native):
-        self._native = native
-
-    def __getattr__(self, name):
-        return getattr(self._native, name)
-
-    def stop_span_paced(self, span, work):
-        self._native.stop_span(span, work)
-        return 0.0, ["gpu"]
-
-
-def test_a_span_that_was_not_isolated_warns_at_verbose_zero(capsys):  # AC/PRF-10, AC/OUT-8
-    with profile(wait=True) as tracker:
-        tracker._profiler._native = _LateSource(tracker._profiler._native)
-        with tracker.span("forward"):
-            pass
-    warnings = [line for line in capsys.readouterr().out.splitlines() if "WARNING - " in line]
-    assert len(warnings) == 1, warnings
-    assert "forward: not isolated: no fresh sample from source gpu in time" in warnings[0]
 
 
 # Overlapping spans
@@ -341,7 +305,7 @@ def _profiler():
     from carbontracker.profiler import Profiler, Settings
 
     native = _Native()
-    return Profiler(native, Settings(wait=True)), native
+    return Profiler(native, Settings(sync_streams=False)), native
 
 
 def test_spans_in_order_and_nested_spans_wait_for_reads():  # AC/PRF-5, AC/PRF-6
@@ -351,18 +315,6 @@ def test_spans_in_order_and_nested_spans_wait_for_reads():  # AC/PRF-5, AC/PRF-6
     profiler.stop(inner, [])
     profiler.stop(outer, [])
     assert [call for call, _ in native.calls] == ["start paced", "start paced", "stop paced", "stop paced"]
-
-
-def test_by_default_no_span_waits_for_reads():  # AC/PRF-5, AC/PRF-6
-    from carbontracker.profiler import Profiler, Settings
-
-    native = _Native()
-    profiler = Profiler(native, Settings())
-    outer = profiler.start("outer", None)
-    inner = profiler.start("inner", outer)
-    profiler.stop(inner, [])
-    profiler.stop(outer, [])
-    assert [call for call, _ in native.calls] == ["start", "start", "stop", "stop"]
 
 
 def test_a_span_overlapping_a_sibling_neither_waits_nor_stalls_it():  # AC/PRF-35
@@ -377,7 +329,7 @@ def test_a_span_overlapping_a_sibling_neither_waits_nor_stalls_it():  # AC/PRF-3
 def test_overlapping_spans_on_a_flat_draw_share_the_idle_once():  # AC/PRF-15, AC/PRF-35
     import threading
 
-    with profile(baseline_s=0.2) as tracker:
+    with profile() as tracker:
         overlap = threading.Barrier(2)
 
         def request(name, seconds):

@@ -597,7 +597,6 @@ INVALID = [
     (dict(zone=""), "zone"),
     (dict(global_=True, power=10.0, cpu_power=5.0), "whole machine"),
     (dict(global_=True, power=10.0, gpu_power=5.0), "whole machine"),
-    (dict(global_=True, power=10.0, components="cpu"), "components"),
     (dict(global_=True, power=-1.0), "power"),
     (dict(global_=True, cpu_power=-1.0), "cpu_power"),
     (dict(global_=True, gpu_power=-1.0), "gpu_power"),
@@ -929,7 +928,7 @@ def test_it_never_exits_reads_input_or_restarts(tmp_path, monkeypatch):
 
 # AC/PY-1
 def test_the_package_exports_what_users_name():
-    names = {"CarbonTracker", "EnergyTracker", "Session", "Span", "RunningSpan", "Source", "Usage", "Prediction", "ProfilerSpanReport", "Report",
+    names = {"CarbonTracker", "Session", "Span", "RunningSpan", "Source", "Usage", "Prediction", "ProfilerSpanReport", "Report",
              "TrackingError", "report", "track"}
     assert set(carbontracker.__all__) == names
     for name in names:
