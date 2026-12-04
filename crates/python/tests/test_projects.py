@@ -1,4 +1,4 @@
-"""Projects and run names (docs/specifications/14-projects.md), always pinned."""
+"""Projects and run names, always pinned."""
 
 import json
 import os

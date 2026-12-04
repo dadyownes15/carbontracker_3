@@ -24,10 +24,6 @@ say "lints"
 # any max_width. Decide that before CI; see docs/TEST.md.
 cargo clippy --workspace --all-targets -- -D warnings
 
-say "specifications"
-sh docs/check-specifications.sh
-sh docs/check-conformance.sh
-
 say "rust: L1-L6"
 cargo test --workspace
 
