@@ -81,7 +81,7 @@ pub fn prediction<'py>(py: Python<'py>, prediction: &Prediction) -> PyResult<Bou
     Ok(dict)
 }
 
-/// One settled span, for the EnergyTracker: energy in joules, and the fewest
+/// One settled span, for profiler mode: energy in joules, and the fewest
 /// samples any of the `paced` sources had in it (any source when none is
 /// paced).
 pub fn span<'py>(py: Python<'py>, report: &SpanReport, paced: &[SourceId]) -> PyResult<Bound<'py, PyDict>> {

@@ -59,9 +59,8 @@ class Prediction:
 
 @dataclass(frozen=True)
 class ProfilerSpanReport:
-    """From an EnergyTracker: every call of one span name, summed. Energy in
-    joules, power in watts, over the work time ``duration_s``. Without a
-    baseline, dynamic and gross are the same."""
+    """Profiler mode: every call of one span name, summed. Energy in joules,
+    power in watts, over the work time ``duration_s``."""
 
     name: str
     calls: int
@@ -76,10 +75,6 @@ class ProfilerSpanReport:
     """Dynamic energy plus the baseline over the work time."""
     dynamic_power_w: float
     gross_power_w: float
-    min_power_w: float
-    """The lowest dynamic power of a single call."""
-    max_power_w: float
-    """The highest dynamic power of a single call."""
     samples: int
     """The fewest samples any waited-for source had in one call."""
     warnings: List[str]
@@ -108,9 +103,9 @@ class Session:
     prediction: Optional[Prediction]
     """The prediction printed after ``epochs_before_pred`` epochs, if any."""
     spans: Dict[str, ProfilerSpanReport] = field(default_factory=dict)
-    """From an EnergyTracker: each span name's report; empty from a CarbonTracker."""
+    """Profiler mode: each span name's report; empty in tracker mode."""
     baseline_w: Optional[float] = None
-    """From an EnergyTracker: the idle draw subtracted; ``None`` when none is."""
+    """Profiler mode: the idle draw subtracted; ``None`` when none is."""
 
 
 def _time(seconds: Optional[float]) -> Optional[datetime]:
