@@ -32,7 +32,8 @@ impl Sink for ChannelSink {
             .map(|(id, description)| Source {
                 id: *id,
                 description: description.clone(),
-                served_by: started.served_by.get(id).copied().unwrap_or("unknown"),
+                // Probing gives every source of the catalog a candidate.
+                served_by: started.served_by[id],
             })
             .collect();
         sources.sort_by_key(|source| (source.id.provider().0, source.id.slot()));

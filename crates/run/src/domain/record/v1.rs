@@ -175,14 +175,16 @@ pub struct Source {
     /// The source id used by other lines, e.g. `"3.0"`.
     pub id: String,
     pub role: Role,
-    /// A display label, e.g. `Apple M2 Pro (cpu)`.
-    pub label: String,
+    /// The probe candidate serving it, e.g. `nvml-energy`.
+    pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<Domain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
+    /// The grid an intensity source measures; absent for power, and for an
+    /// intensity whose provider doesn't know its grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<Grid>,
     /// The unit of the readout samples.
@@ -356,12 +358,12 @@ pub struct Session {
     pub warnings: Vec<Warning>,
 }
 
+/// One intensity source the session was billed against. The catalog says
+/// what it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intensity {
     pub source: String,
-    pub label: String,
-    pub fidelity: Fidelity,
     /// Emissions divided by energy, over the power sources paired with this
     /// source; `None` if they used no energy.
     pub mean_g_per_kwh: Option<f64>,

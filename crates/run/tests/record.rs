@@ -169,6 +169,17 @@ fn candidate(name: &str, verdict: record::Verdict, sources: &[&str]) -> record::
     }
 }
 
+/// The candidate serving each source of [catalog].
+fn served_by() -> HashMap<SourceId, &'static str> {
+    HashMap::from([
+        (cpu(), "macmon"),
+        (gpu(), "nvml-energy"),
+        (ram(), "macmon"),
+        (grid(), "electricity-maps"),
+        (north(), "electricity-maps"),
+    ])
+}
+
 /// The probe [python_monitored] writes.
 fn probe() -> record::Probe {
     record::Probe {
@@ -209,7 +220,7 @@ fn python_monitored() -> String {
         header: header(),
         probe: probe(),
         catalog: catalog(),
-        served_by: HashMap::new(),
+        served_by: served_by(),
         cooldowns: HashMap::new(),
         fetch_timeout: Duration::from_secs(10),
         forecast: None,
@@ -334,6 +345,27 @@ fn a_record_is_what_this_release_writes_for_a_fixed_run() {
     );
 }
 
+/// The record says which candidate serves each source, so a catalog with a
+/// source none serves is refused rather than written without one.
+/// AC/REC-32
+#[test]
+fn a_catalog_source_with_no_provider_is_not_written() {
+    let mut served_by = served_by();
+    served_by.remove(&ram());
+    let mut sink = JsonlSink::new(Shared::default());
+    let started = Started {
+        header: header(),
+        probe: probe(),
+        catalog: catalog(),
+        served_by,
+        cooldowns: HashMap::new(),
+        fetch_timeout: Duration::from_secs(10),
+        forecast: None,
+    };
+    let error = sink.start(&started).expect_err("the catalog names a source no candidate serves");
+    assert_eq!(error.to_string(), "source 5.0 has no provider");
+}
+
 /// AC/REC-1
 #[test]
 fn a_record_names_its_writer_first_then_what_it_measures() {
@@ -379,8 +411,10 @@ fn absent_emissions_are_null_and_each_intensity_is_the_mean_of_its_own_pairs() {
     assert_eq!(means.len(), 2);
     assert!(means[0].0 == "7.0" && close(means[0].1, 3.04 / 0.0204), "{means:?}");
     assert!(means[1].0 == "8.0" && close(means[1].1, 40.0), "{means:?}");
+    // What each intensity is, the catalog says.
     for entry in intensities {
-        assert!(entry["label"].is_string() && entry["fidelity"] == "measured", "{entry}");
+        let fields: Vec<&String> = entry.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["mean_g_per_kwh", "source"], "{entry}");
     }
     // 0.0204 kWh written as kWh, not J.
     assert_eq!(per_source["3.0"]["energy_kwh"], serde_json::json!(0.0204));
@@ -431,17 +465,19 @@ fn the_current_golden_reads_back_as_what_the_run_was_given() {
     let typed: Vec<_> = catalog
         .sources
         .iter()
-        .map(|source| (source.id.as_str(), source.role, source.domain, source.scope, source.unit, source.fidelity))
+        .map(|source| {
+            (source.id.as_str(), source.provider.as_str(), source.role, source.domain, source.scope, source.unit, source.fidelity)
+        })
         .collect();
     use record::{Domain, Fidelity::Measured, Role, Scope::DeviceTotal, Unit};
     assert_eq!(
         typed,
         [
-            ("3.0", Role::Power, Some(Domain::Cpu), Some(DeviceTotal), Unit::Watts, Measured),
-            ("4.0", Role::Power, Some(Domain::Gpu), Some(DeviceTotal), Unit::Watts, Measured),
-            ("5.0", Role::Power, Some(Domain::Ram), Some(DeviceTotal), Unit::Watts, Measured),
-            ("7.0", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
-            ("8.0", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
+            ("3.0", "macmon", Role::Power, Some(Domain::Cpu), Some(DeviceTotal), Unit::Watts, Measured),
+            ("4.0", "nvml-energy", Role::Power, Some(Domain::Gpu), Some(DeviceTotal), Unit::Watts, Measured),
+            ("5.0", "macmon", Role::Power, Some(Domain::Ram), Some(DeviceTotal), Unit::Watts, Measured),
+            ("7.0", "electricity-maps", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
+            ("8.0", "electricity-maps", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
         ]
     );
 
@@ -466,7 +502,6 @@ fn the_current_golden_reads_back_as_what_the_run_was_given() {
     let outcome = lines.iter().find_map(|line| if let record::Line::Outcome(outcome) = line { Some(outcome) } else { None });
     assert_eq!(outcome.map(|outcome| (outcome.ended, outcome.epochs_done)), Some((record::Ended::Monitored, Some(2))));
     let record::Line::Session(session) = lines.last().unwrap() else { panic!() };
-    assert!(session.intensities.iter().all(|intensity| intensity.fidelity == Measured));
     assert_eq!(
         session.warnings,
         [record::Warning { kind: record::WarningKind::NoIntensity, samples: None, sources: vec!["5.0".to_owned()] }]

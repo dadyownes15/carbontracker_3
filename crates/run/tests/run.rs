@@ -577,10 +577,19 @@ fn started_comes_before_any_event_and_says_what_the_forecast_is() {
     let kinds: Vec<_> = started.catalog.sources.values().map(|source| source.kind()).collect();
     assert_eq!(kinds.len(), 2, "{:?}", started.catalog.sources);
     assert_eq!(started.catalog.pairs.len(), 1);
+    // AC/REC-32: every source of the catalog has the candidate serving it.
+    for (id, source) in &started.catalog.sources {
+        let provider = started.served_by.get(id).copied();
+        assert!(provider.is_some(), "{id} has no provider: {:?}", started.served_by);
+        if source.kind() == carbontracker::SourceKind::Intensity {
+            assert_eq!(provider, Some("static"), "a stated intensity is served by the static provider");
+        }
+    }
     let forecast = started.forecast.expect("the pinned grid has a forecast");
     assert_eq!(
         (forecast.location, forecast.fidelity, forecast.served_by),
-        (Some(GridLocation::Global), carbontracker::Fidelity::Stated, "static")
+        (Some(GridLocation::Global), carbontracker::Fidelity::Stated, "static"),
+        "the stated figure's grid is the one stated"
     );
     let seen = recorder.seen();
     let first_event = seen.iter().position(|item| item.starts_with("span_") || item == "readout").unwrap();

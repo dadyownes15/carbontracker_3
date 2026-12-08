@@ -10,6 +10,7 @@
 #![deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 
 use carbontracker::{
     CatalogReport, Failure, Fidelity, GridLocation, Observation, PowerDomain, PowerScope, ProviderError, ReportWarning,
@@ -19,8 +20,20 @@ use carbontracker::{
 use carbontracker_providers::{Location, Measure, Resolution, Verdict};
 
 use crate::domain::item::Outcome;
-use crate::domain::presentation;
 use crate::domain::record::{self, Line};
+
+/// A catalog source no probe candidate serves, so the record can't say whose
+/// it is. Probing gives every source one; only a catalog built by hand lacks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoProvider(pub SourceId);
+
+impl fmt::Display for NoProvider {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "source {} has no provider", self.0)
+    }
+}
+
+impl std::error::Error for NoProvider {}
 
 /// Converts one session's catalog, events and outcome into record lines.
 #[derive(Default)]
@@ -30,18 +43,24 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Encodes the catalog.
-    pub fn catalog(&mut self, catalog: &CatalogReport) -> Line {
+    /// Encodes the catalog, each source with the probe candidate that serves
+    /// it, from `served_by`.
+    ///
+    /// # Errors
+    ///
+    /// [NoProvider] for a source `served_by` doesn't name a candidate for.
+    pub fn catalog(&mut self, catalog: &CatalogReport, served_by: &HashMap<SourceId, &str>) -> Result<Line, NoProvider> {
         self.pairs = catalog.pairs.clone();
         let mut sources: Vec<_> = catalog.sources.iter().collect();
         sources.sort_by_key(|(id, _)| **id);
-        Line::Catalog(record::Catalog {
-            sources: sources
-                .into_iter()
-                .map(|(&id, description)| source(id, description))
-                .collect(),
+        let sources = sources
+            .into_iter()
+            .map(|(&id, description)| Ok(source(id, served_by.get(&id).ok_or(NoProvider(id))?, description)))
+            .collect::<Result<_, _>>()?;
+        Ok(Line::Catalog(record::Catalog {
+            sources,
             pairs: catalog.pairs.iter().map(|(power, intensity)| (power.to_string(), intensity.to_string())).collect(),
-        })
+        }))
     }
 
     /// Encodes an event, with its timestamp if the event carries one.
@@ -165,7 +184,7 @@ impl Encoder {
         intensities.sort_by_key(|(id, _)| **id);
         intensities
             .into_iter()
-            .map(|(&id, description)| {
+            .map(|(&id, _)| {
                 let (mut kwh, mut grams) = (0.0, 0.0);
                 for (power, usage) in &report.per_source {
                     if self.pairs.get(power) == Some(&id)
@@ -175,12 +194,7 @@ impl Encoder {
                         grams += g;
                     }
                 }
-                record::Intensity {
-                    source: id.to_string(),
-                    label: presentation::source(description),
-                    fidelity: fidelity(description.fidelity()),
-                    mean_g_per_kwh: (kwh > 0.0).then(|| grams / kwh),
-                }
+                record::Intensity { source: id.to_string(), mean_g_per_kwh: (kwh > 0.0).then(|| grams / kwh) }
             })
             .collect()
     }
@@ -203,15 +217,15 @@ fn settled(report: &SpanReport) -> record::SpanSettled {
     }
 }
 
-fn source(id: SourceId, description: &SourceDescription) -> record::Source {
-    let label = presentation::source(description);
+fn source(id: SourceId, provider: &str, description: &SourceDescription) -> record::Source {
     let id = id.to_string();
+    let provider = provider.to_owned();
     match description {
         SourceDescription::Power { device_name, domain: power_domain, scope, sample_kind, fidelity: how } => {
             record::Source {
                 id,
                 role: record::Role::Power,
-                label,
+                provider,
                 device: Some(device_name.clone()),
                 domain: Some(domain(*power_domain)),
                 scope: Some(match scope {
@@ -231,7 +245,7 @@ fn source(id: SourceId, description: &SourceDescription) -> record::Source {
         SourceDescription::Intensity { location, fidelity: how } => record::Source {
             id,
             role: record::Role::Intensity,
-            label,
+            provider,
             device: None,
             domain: None,
             scope: None,
