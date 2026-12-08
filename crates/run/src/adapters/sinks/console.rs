@@ -207,7 +207,7 @@ impl Sink for ConsoleSink {
             self.say("gathering sources…")?;
         }
         if self.everything() {
-            self.log(&step.to_string())?;
+            self.log(&presentation::probe_step(step))?;
         }
         Ok(())
     }

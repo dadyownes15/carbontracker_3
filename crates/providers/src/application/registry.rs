@@ -200,7 +200,7 @@ fn grid_of(outcome: &Outcome) -> Option<&GridLocation> {
 async fn probe_location(chain: &mut Chain<'_>, config: &ProbeConfig, net: &Net) -> Option<Location> {
     if let Some(stated) = &config.grid.location {
         let location = Location::Stated(stated.clone());
-        chain.record("stated-location", Verdict::Serving(vec![location.to_string()]));
+        chain.record("stated-location", Verdict::Located(location.clone()));
         chain.record(IP_GEOLOCATION, Verdict::NotWanted);
         return Some(location);
     }
@@ -219,8 +219,9 @@ async fn probe_location(chain: &mut Chain<'_>, config: &ProbeConfig, net: &Net) 
             return None;
         }
     };
-    chain.record(IP_GEOLOCATION, Verdict::Serving(vec![estimate.to_string()]));
-    Some(Location::Estimated(estimate))
+    let location = Location::Estimated(estimate);
+    chain.record(IP_GEOLOCATION, Verdict::Located(location.clone()));
+    Some(location)
 }
 
 async fn probe_power(chain: &mut Chain<'_>, config: &ProbeConfig) {
@@ -460,10 +461,12 @@ async fn probe_forecast(
 
 /// Record `forecaster` as serving under its candidate's name.
 fn serve(chain: &mut Chain<'_>, forecaster: Forecaster) -> Forecaster {
-    let hours = forecaster.horizon().as_secs_f64() / 3600.0;
-    let grid = forecaster.location().unwrap_or(&GridLocation::Global);
-    let label = format!("{} forecast for {grid}, {hours} h", forecaster.fidelity());
-    chain.record(forecaster.served_by(), Verdict::Serving(vec![label]));
+    let verdict = Verdict::Forecasting {
+        location: forecaster.location().cloned(),
+        fidelity: forecaster.fidelity(),
+        horizon: forecaster.horizon(),
+    };
+    chain.record(forecaster.served_by(), verdict);
     forecaster
 }
 

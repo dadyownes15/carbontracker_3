@@ -158,24 +158,36 @@ fn header() -> record::Header {
     }
 }
 
+/// A probe candidate, serving `sources` if any.
+fn candidate(name: &str, verdict: record::Verdict, sources: &[&str]) -> record::Candidate {
+    record::Candidate {
+        name: name.to_owned(),
+        verdict,
+        sources: sources.iter().map(|&id| id.to_owned()).collect(),
+        location: None,
+        forecast: None,
+    }
+}
+
 /// The probe [python_monitored] writes.
 fn probe() -> record::Probe {
     record::Probe {
         candidates: vec![
+            candidate("macmon", record::Verdict::Serving, &["3.0", "5.0"]),
+            candidate("nvml-energy", record::Verdict::Serving, &["4.0"]),
+            candidate("powermetrics", record::Verdict::Covered, &[]),
             record::Candidate {
-                name: "macmon".to_owned(),
-                verdict: record::Verdict::Serving,
-                series: vec!["cpu".to_owned()],
+                location: header().config.location,
+                ..candidate("ip-geolocation", record::Verdict::Serving, &[])
             },
+            candidate("electricity-maps", record::Verdict::Serving, &["7.0", "8.0"]),
             record::Candidate {
-                name: "powermetrics".to_owned(),
-                verdict: record::Verdict::Covered,
-                series: Vec::new(),
-            },
-            record::Candidate {
-                name: "electricity-maps".to_owned(),
-                verdict: record::Verdict::Serving,
-                series: vec!["DK-DK2".to_owned()],
+                forecast: Some(record::Forecast {
+                    location: Some(record::Grid::Zone("DK-DK2".to_owned())),
+                    fidelity: record::Fidelity::Measured,
+                    horizon_s: 86_400.0,
+                }),
+                ..candidate("electricity-maps-forecast", record::Verdict::Serving, &[])
             },
         ],
     }

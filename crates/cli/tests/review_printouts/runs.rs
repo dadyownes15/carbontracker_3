@@ -13,7 +13,7 @@ use carbontracker::{
     SourceDescription, SourceId, SourceSelection, SpanId, SpanReport, Timestamp, TrackerError, TrackerEvent,
     Usage, Work,
 };
-use carbontracker_providers::{ForecastReport, ProbeProgress, Verdict};
+use carbontracker_providers::{Coordinates, CountryCode, Estimate, ForecastReport, Location, ProbeProgress, Verdict};
 use carbontracker_run::{
     LatestForecast, ConsoleSink, ForecastSource, Item, Layout, Outcome, Predictor, Projection, Sink, Started,
     Verbosity, deliver, presentation, record,
@@ -33,7 +33,7 @@ pub fn cli() -> Vec<Case> {
             "Apple silicon through macmon, Electricity Maps for the grid and a projected forecast.",
             {
                 let mut run = Run::new(Verbosity::Normal, summary(), Some(LOGS));
-                run.probe(&mac_probe()).start(mac(), "cli");
+                run.probe(&mac_probe(), &mac()).start(mac(), "cli");
                 run.epochs(3, Duration::from_secs(40), 0.0021, 0.31);
                 run.end(Outcome::Exited { code: 0 }, session(&mac(), 128, 0.0063, 0.93, Vec::new()));
                 run.text()
@@ -44,7 +44,7 @@ pub fn cli() -> Vec<Case> {
             "RAPL and two A100s; the country average stands in for the grid. No run folder.",
             {
                 let mut run = Run::new(Verbosity::Normal, summary(), None);
-                run.probe(&gpu_probe()).start(gpu_server(), "cli");
+                run.probe(&gpu_probe(), &gpu_server()).start(gpu_server(), "cli");
                 run.end(Outcome::Exited { code: 0 }, session(&gpu_server(), 5412, 1.84, 266.0, Vec::new()));
                 run.text()
             },
@@ -54,7 +54,7 @@ pub fn cli() -> Vec<Case> {
             "No power source on this host and no location: generic CPU and the world average.",
             {
                 let mut run = Run::new(Verbosity::Normal, summary(), Some(LOGS));
-                run.probe(&nothing_found_probe()).start(nothing_found(), "cli");
+                run.probe(&nothing_found_probe(), &nothing_found()).start(nothing_found(), "cli");
                 run.end(Outcome::Exited { code: 0 }, session(&nothing_found(), 61, 0.00071, 0.34, Vec::new()));
                 run.text()
             },
@@ -64,7 +64,7 @@ pub fn cli() -> Vec<Case> {
             "carbontracker --power 300 --intensity 120 <command>: no probing.",
             {
                 let mut run = Run::new(Verbosity::Normal, summary(), Some(LOGS));
-                run.probe(&stated_probe()).start(stated(), "cli");
+                run.probe(&stated_probe(), &stated()).start(stated(), "cli");
                 run.end(Outcome::Exited { code: 0 }, session(&stated(), 3600, 0.3, 36.0, Vec::new()));
                 run.text()
             },
@@ -99,7 +99,7 @@ pub fn cli() -> Vec<Case> {
             "Every probe step and engine event, stamped, then the summary.",
             {
                 let mut run = Run::new(Verbosity::Everything, summary(), Some(LOGS));
-                run.probe(&mac_probe()).start(mac(), "cli");
+                run.probe(&mac_probe(), &mac()).start(mac(), "cli");
                 run.verbose_events();
                 run.feed(Item::Gap);
                 run.end(Outcome::Signalled { signal: 15 }, session(&mac(), 128, 0.0063, 0.93, Vec::new()));
@@ -111,7 +111,7 @@ pub fn cli() -> Vec<Case> {
             "Only warnings and errors: a gap, a sink that failed, and an error.",
             {
                 let mut run = Run::new(Verbosity::Quiet, summary(), Some(LOGS));
-                run.probe(&mac_probe()).start(mac(), "cli");
+                run.probe(&mac_probe(), &mac()).start(mac(), "cli");
                 run.epochs(2, Duration::from_secs(40), 0.0021, 0.31);
                 run.feed(Item::Gap);
                 let failed = io::Error::new(io::ErrorKind::StorageFull, "No space left on device");
@@ -136,7 +136,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), Some(LOGS))
                     .predicting(10, 1, Some(1), Forecast::Published { hours: 24 });
-                run.probe(&mac_probe_published()).start(mac_published(), "python");
+                run.probe(&mac_probe_published(), &mac_published()).start(mac_published(), "python");
                 run.epochs(1, Duration::from_secs(52), 0.0027, 0.39);
                 run.end(Outcome::Monitored { epochs_done: 1 }, session(&mac_published(), 54, 0.0028, 0.41, Vec::new()));
                 run.text()
@@ -148,7 +148,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), Some(LOGS))
                     .predicting(5, 3, None, Forecast::Projected);
-                run.probe(&mac_probe()).start(mac(), "python");
+                run.probe(&mac_probe(), &mac()).start(mac(), "python");
                 run.epochs(5, Duration::from_secs(52), 0.0027, 0.39);
                 run.end(Outcome::Completed { epochs_done: Some(5) }, session(&mac(), 262, 0.0136, 1.97, Vec::new()));
                 run.text()
@@ -160,7 +160,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), Some(LOGS))
                     .predicting(100, 2, Some(2), Forecast::Published { hours: 24 });
-                run.probe(&gpu_probe()).start(gpu_server_published(), "python");
+                run.probe(&gpu_probe_published(), &gpu_server_published()).start(gpu_server_published(), "python");
                 run.epochs(2, Duration::from_secs(40 * 60), 0.61, 89.0);
                 run.end(Outcome::Monitored { epochs_done: 2 }, session(&gpu_server_published(), 4805, 1.22, 178.0, Vec::new()));
                 run.text()
@@ -172,7 +172,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), Some(LOGS))
                     .predicting(10, 2, Some(2), Forecast::None);
-                run.probe(&gpu_probe()).start(gpu_server(), "python");
+                run.probe(&gpu_probe(), &gpu_server()).start(gpu_server(), "python");
                 run.epochs(2, Duration::from_secs(600), 0.15, 22.0);
                 run.end(Outcome::Monitored { epochs_done: 2 }, session(&gpu_server(), 1203, 0.3, 44.0, Vec::new()));
                 run.text()
@@ -184,7 +184,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), Some(LOGS))
                     .predicting(10, 1, Some(5), Forecast::Projected);
-                run.probe(&mac_probe()).start(mac(), "python");
+                run.probe(&mac_probe(), &mac()).start(mac(), "python");
                 run.epochs(3, Duration::from_secs(52), 0.0027, 0.39);
                 run.end(
                     Outcome::Interrupted { epochs_done: Some(3) },
@@ -200,7 +200,7 @@ pub fn python() -> Vec<Case> {
                 let layout = Layout::Legacy { decimals: 3, equivalents: false };
                 let mut run = Run::new(Verbosity::Normal, layout, Some(LOGS))
                     .predicting(10, 1, Some(1), Forecast::Projected);
-                run.probe(&gpu_probe()).start(gpu_server(), "python");
+                run.probe(&gpu_probe(), &gpu_server()).start(gpu_server(), "python");
                 run.epochs(1, Duration::from_secs(600), 0.15, 22.0);
                 run.end(Outcome::Monitored { epochs_done: 1 }, session(&gpu_server(), 601, 0.15, 22.0, Vec::new()));
                 run.text()
@@ -211,7 +211,7 @@ pub fn python() -> Vec<Case> {
             "No prediction and no logs line.",
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), None).predicting_never(10, Some(1));
-                run.probe(&mac_probe()).start(mac(), "python");
+                run.probe(&mac_probe(), &mac()).start(mac(), "python");
                 run.epochs(1, Duration::from_secs(52), 0.0027, 0.39);
                 run.end(Outcome::Monitored { epochs_done: 1 }, session(&mac(), 54, 0.0028, 0.41, Vec::new()));
                 run.text()
@@ -223,7 +223,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, legacy(12), Some(LOGS))
                     .predicting(10, 1, Some(1), Forecast::None);
-                run.probe(&stated_probe()).start(stated(), "python");
+                run.probe(&stated_probe(), &stated()).start(stated(), "python");
                 run.epochs(1, Duration::from_secs(360), 0.03, 3.6);
                 run.end(Outcome::Monitored { epochs_done: 1 }, session(&stated(), 361, 0.03, 3.6, Vec::new()));
                 run.text()
@@ -235,7 +235,7 @@ pub fn python() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Quiet, legacy(12), Some(LOGS))
                     .predicting(10, 1, Some(1), Forecast::Projected);
-                run.probe(&mac_probe()).start(mac(), "python");
+                run.probe(&mac_probe(), &mac()).start(mac(), "python");
                 run.epochs(1, Duration::from_secs(52), 0.0027, 0.39);
                 run.feed(Item::Gap);
                 run.end(Outcome::Monitored { epochs_done: 1 }, session(&mac(), 54, 0.0028, 0.41, Vec::new()));
@@ -345,10 +345,15 @@ impl Run {
         self
     }
 
-    fn probe(&mut self, steps: &[(&'static str, Verdict)]) -> &mut Self {
+    /// Probing `steps`, whose serving candidates serve sources of `host`.
+    fn probe(&mut self, steps: &[(&'static str, Verdict)], host: &Host) -> &mut Self {
         for (candidate, verdict) in steps {
             deliver(&mut self.sink, &Item::Probing(ProbeProgress::Probing { candidate })).unwrap();
-            let decided = ProbeProgress::Decided { candidate, verdict: verdict.clone() };
+            let described = match verdict {
+                Verdict::Serving(ids) => ids.iter().map(|id| (*id, host.catalog.sources[id].clone())).collect(),
+                _ => HashMap::new(),
+            };
+            let decided = ProbeProgress::Decided { candidate, verdict: verdict.clone(), described };
             deliver(&mut self.sink, &Item::Probing(decided)).unwrap();
         }
         self
@@ -379,7 +384,9 @@ impl Run {
                 .map(|name| record::Candidate {
                     name: (*name).to_owned(),
                     verdict: record::Verdict::Serving,
-                    series: Vec::new(),
+                    sources: Vec::new(),
+                    location: None,
+                    forecast: None,
                 })
                 .collect(),
         };
@@ -569,26 +576,36 @@ fn stated() -> Host {
     ])
 }
 
+/// Where ipinfo places this host: Denmark, at `coordinates` if any.
+fn estimated(coordinates: Option<Coordinates>) -> Location {
+    Location::Estimated(Estimate { country: CountryCode::new("DK").unwrap(), coordinates, by: "ip-geolocation" })
+}
+
+/// A day-long forecast of `location`.
+fn forecasting(location: GridLocation, fidelity: Fidelity) -> Verdict {
+    Verdict::Forecasting { location: Some(location), fidelity, horizon: Duration::from_secs(24 * 3600) }
+}
+
 fn mac_probe() -> Vec<(&'static str, Verdict)> {
     vec![
         ("nvml-energy", Verdict::Declined("NVML: a libloading error occurred".to_owned())),
         ("nvml-power", Verdict::Declined("NVML: a libloading error occurred".to_owned())),
-        ("macmon", Verdict::Serving(vec!["Apple M2 Pro (Cpu/DeviceTotal, measured)".to_owned()])),
+        ("macmon", Verdict::Serving((0..5).map(|slot| id(1, slot)).collect())),
         ("powermetrics", Verdict::Covered),
         ("generic-cpu", Verdict::Covered),
-        ("ip-geolocation", Verdict::Serving(vec!["DK (55.68, 12.57)".to_owned()])),
-        ("electricity-maps", Verdict::Serving(vec!["intensity (DK, measured)".to_owned()])),
+        ("ip-geolocation", Verdict::Located(estimated(Coordinates::new(55.68, 12.57)))),
+        ("electricity-maps", Verdict::Serving(vec![id(7, 0)])),
         ("country-average", Verdict::Covered),
         ("global-average", Verdict::Covered),
         ("electricity-maps-forecast", Verdict::Declined("zone DK-DK2: access denied: Electricity Maps refused the key (403 Forbidden)".to_owned())),
-        ("projection", Verdict::Serving(vec!["intensity forecast (DK, modelled)".to_owned()])),
+        ("projection", forecasting(zone("DK"), Fidelity::Modelled)),
     ]
 }
 
 fn mac_probe_published() -> Vec<(&'static str, Verdict)> {
     let mut steps = mac_probe();
     steps.truncate(8);
-    steps.push(("electricity-maps-forecast", Verdict::Serving(vec!["intensity forecast (DK-DK2, measured)".to_owned()])));
+    steps.push(("electricity-maps-forecast", forecasting(zone("DK-DK2"), Fidelity::Measured)));
     steps.push(("projection", Verdict::Covered));
     steps
 }
@@ -599,11 +616,11 @@ fn nothing_found_probe() -> Vec<(&'static str, Verdict)> {
         ("nvml-power", Verdict::Declined("NVML: a libloading error occurred".to_owned())),
         ("macmon", Verdict::Declined("macmon: IOReport has no power channel".to_owned())),
         ("powermetrics", Verdict::Declined("access denied: sudo powermetrics needs a cached credential".to_owned())),
-        ("generic-cpu", Verdict::Serving(vec!["Apple M2 Pro (Cpu/DeviceTotal, modelled)".to_owned()])),
+        ("generic-cpu", Verdict::Serving(vec![id(4, 0)])),
         ("ip-geolocation", Verdict::Declined("ipinfo.io did not answer in time".to_owned())),
         ("electricity-maps", Verdict::Declined("no Electricity Maps key".to_owned())),
         ("country-average", Verdict::Declined("no location".to_owned())),
-        ("global-average", Verdict::Serving(vec!["intensity (world average, modelled)".to_owned()])),
+        ("global-average", Verdict::Serving(vec![id(11, 0)])),
         ("electricity-maps-forecast", Verdict::Declined("no Electricity Maps key".to_owned())),
         ("projection", Verdict::NotWanted),
     ]
@@ -611,24 +628,36 @@ fn nothing_found_probe() -> Vec<(&'static str, Verdict)> {
 
 fn stated_probe() -> Vec<(&'static str, Verdict)> {
     vec![
-        ("static", Verdict::Serving(vec!["static (System/DeviceTotal, stated)".to_owned()])),
-        ("static", Verdict::Serving(vec!["intensity (world average, stated)".to_owned()])),
+        ("static", Verdict::Serving(vec![id(5, 0)])),
+        ("static", Verdict::Serving(vec![id(12, 0)])),
     ]
 }
 
 fn gpu_probe() -> Vec<(&'static str, Verdict)> {
     vec![
-        ("nvml-energy", Verdict::Serving(vec!["NVIDIA A100-SXM4-40GB (Gpu/DeviceTotal, measured)".to_owned()])),
+        ("nvml-energy", Verdict::Serving(vec![id(3, 0), id(3, 1)])),
         ("nvml-power", Verdict::Declined("NVML: a libloading error occurred".to_owned())),
-        ("rapl", Verdict::Serving(vec!["Intel Xeon Gold 6338 (Cpu/DeviceTotal, measured)".to_owned()])),
+        ("rapl", Verdict::Serving(vec![id(2, 0), id(2, 1)])),
         ("generic-cpu", Verdict::Covered),
-        ("ip-geolocation", Verdict::Serving(vec!["DK".to_owned()])),
+        ("ip-geolocation", Verdict::Located(estimated(None))),
         ("electricity-maps", Verdict::Declined("no Electricity Maps key".to_owned())),
-        ("country-average", Verdict::Serving(vec!["intensity (DK, modelled)".to_owned()])),
+        ("country-average", Verdict::Serving(vec![id(10, 0)])),
         ("global-average", Verdict::Covered),
         ("electricity-maps-forecast", Verdict::Declined("no Electricity Maps key".to_owned())),
         ("projection", Verdict::NotWanted),
     ]
+}
+
+/// [gpu_probe], with a key: Electricity Maps bills and forecasts the grid.
+fn gpu_probe_published() -> Vec<(&'static str, Verdict)> {
+    let mut steps = gpu_probe();
+    steps.truncate(5);
+    steps.push(("electricity-maps", Verdict::Serving(vec![id(7, 0)])));
+    steps.push(("country-average", Verdict::Covered));
+    steps.push(("global-average", Verdict::Covered));
+    steps.push(("electricity-maps-forecast", forecasting(zone("DK-DK2"), Fidelity::Measured)));
+    steps.push(("projection", Verdict::Covered));
+    steps
 }
 
 /// The session over `host`'s sources, `seconds` long.

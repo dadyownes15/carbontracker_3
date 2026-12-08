@@ -20,7 +20,7 @@ async fn the_ip_lookup_answers_a_country_and_coordinates() {
     let resolution = ProviderRegistry::new(probe).unwrap().probe().await;
 
     let estimated = resolution.candidates().iter().find(|o| o.name == "ip-geolocation").map(|o| o.verdict.clone());
-    assert!(matches!(estimated, Some(Verdict::Serving(_))), "{resolution}");
-    let Some(Location::Estimated(estimate)) = resolution.location() else { panic!("an estimate: {resolution}") };
+    assert!(matches!(estimated, Some(Verdict::Located(_))), "{:?}", resolution.candidates());
+    let Some(Location::Estimated(estimate)) = resolution.location() else { panic!("an estimate: {:?}", resolution.candidates()) };
     assert!(estimate.coordinates.is_some(), "ipinfo answers `loc`: {estimate}");
 }

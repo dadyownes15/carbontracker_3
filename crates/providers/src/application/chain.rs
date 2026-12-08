@@ -1,7 +1,7 @@
 //! [Chain]: walks the candidates, best first, keeping one source per
 //! coverage slot.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use carbontracker::{
     Cooldown, PowerDomain, Provider, ProviderError, ProviderId, ProviderResponse, SourceDescription, SourceId,
@@ -68,7 +68,7 @@ impl<'a> Chain<'a> {
         };
 
         let offered = outcome.descriptions.len();
-        let mut labels = Vec::new();
+        let mut serving = Vec::new();
         let mut kept = HashSet::new();
         for (source, description) in outcome.descriptions {
             if !self.wanted.wants(&description) {
@@ -81,18 +81,18 @@ impl<'a> Chain<'a> {
             if !self.covered.insert(Coverage::of(&description)) {
                 continue;
             }
-            labels.push(description.to_string());
+            serving.push(source);
             kept.insert(source);
             let displaced = self.result.descriptions.insert(source, description);
             debug_assert!(displaced.is_none(), "{source:?} minted twice");
         }
 
-        if labels.is_empty() {
+        if serving.is_empty() {
             self.record(name, Verdict::Covered);
             return;
         }
 
-        self.record(name, Verdict::Serving(labels));
+        self.record(name, Verdict::Serving(serving));
         // A provider serves exactly the sources kept for it.
         let provider = if kept.len() == offered { outcome.provider } else { Box::new(Kept { provider: outcome.provider, kept }) };
         self.result.providers.insert(id, provider);
@@ -106,7 +106,14 @@ impl<'a> Chain<'a> {
     }
 
     pub(crate) fn record(&mut self, name: &'static str, verdict: Verdict) {
-        (self.progress)(ProbeProgress::Decided { candidate: name, verdict: verdict.clone() });
+        let described = match &verdict {
+            Verdict::Serving(sources) => sources
+                .iter()
+                .filter_map(|source| Some((*source, self.result.descriptions.get(source)?.clone())))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        (self.progress)(ProbeProgress::Decided { candidate: name, verdict: verdict.clone(), described });
         self.result.candidates.push(CandidateOutcome { name, verdict });
     }
 }

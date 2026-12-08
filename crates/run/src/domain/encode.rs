@@ -377,17 +377,28 @@ pub fn probe(resolution: &Resolution) -> record::Probe {
         .candidates()
         .iter()
         .map(|candidate| {
-            let (verdict, series) = match &candidate.verdict {
-                Verdict::Serving(series) => (record::Verdict::Serving, series.clone()),
-                Verdict::Declined(_) => (record::Verdict::Declined, Vec::new()),
-                Verdict::Covered => (record::Verdict::Covered, Vec::new()),
-                Verdict::NotWanted => (record::Verdict::NotWanted, Vec::new()),
-            };
-            record::Candidate {
+            let mut recorded = record::Candidate {
                 name: candidate.name.to_owned(),
-                verdict,
-                series,
+                verdict: record::Verdict::Serving,
+                sources: Vec::new(),
+                location: None,
+                forecast: None,
+            };
+            match &candidate.verdict {
+                Verdict::Serving(sources) => recorded.sources = sources.iter().map(ToString::to_string).collect(),
+                Verdict::Located(found) => recorded.location = location(Some(found)),
+                Verdict::Forecasting { location, fidelity: how, horizon } => {
+                    recorded.forecast = Some(record::Forecast {
+                        location: location.as_ref().map(grid),
+                        fidelity: fidelity(*how),
+                        horizon_s: horizon.as_secs_f64(),
+                    });
+                }
+                Verdict::Declined(_) => recorded.verdict = record::Verdict::Declined,
+                Verdict::Covered => recorded.verdict = record::Verdict::Covered,
+                Verdict::NotWanted => recorded.verdict = record::Verdict::NotWanted,
             }
+            recorded
         })
         .collect();
     record::Probe { candidates }

@@ -19,7 +19,7 @@ impl Sink for ChannelSink {
     fn probing(&mut self, step: &ProbeProgress) -> io::Result<()> {
         let msg = match step {
             ProbeProgress::Probing { candidate } => Msg::Probing(candidate),
-            ProbeProgress::Decided { candidate, verdict } => Msg::Decided(candidate, verdict.clone()),
+            ProbeProgress::Decided { candidate, verdict, .. } => Msg::Decided(candidate, verdict.clone()),
         };
         self.send(msg)
     }

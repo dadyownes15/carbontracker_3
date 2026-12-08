@@ -128,14 +128,37 @@ pub struct Probe {
     pub candidates: Vec<Candidate>,
 }
 
+/// One probe candidate. A serving candidate also says what it serves: a
+/// power or intensity candidate its `sources`, a location candidate its
+/// `location`, a forecast candidate its `forecast`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
     pub name: String,
     pub verdict: Verdict,
-    /// What a serving candidate serves.
+    /// The source ids a serving power or intensity candidate serves, in the
+    /// order it offered them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub series: Vec<String>,
+    pub sources: Vec<String>,
+    /// Where a serving location candidate found the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    /// What a serving forecast candidate forecasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<Forecast>,
+}
+
+/// What a forecast candidate forecasts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forecast {
+    /// The grid; absent when it isn't known, as for a stated intensity with
+    /// no location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Grid>,
+    pub fidelity: Fidelity,
+    /// How far ahead the curve reaches.
+    pub horizon_s: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
