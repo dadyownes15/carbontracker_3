@@ -791,19 +791,18 @@ async fn a_cut_off_subscriber_may_subscribe_again_and_gets_no_replay() {
     }
 }
 
-/// AC/ENG-26
+/// AC/ENG-26: once the tracker has stopped, a finish is refused. Two finishes
+/// while finishing are checked on the driver (`tests::engine`), where nothing
+/// races: here the tracker runs on a thread of its own.
 #[tokio::test]
-async fn a_finish_while_finishing_waits_for_the_same_report() {
+async fn a_finish_after_the_tracker_stopped_is_closed() {
     let tracker = pinned();
     let mut events = tracker.subscribe();
     tracker.start_span("work", None, SourceSelection::All);
     tokio::time::sleep(Duration::from_millis(100)).await;
+    tracker.finish().await.expect("finished");
 
-    let (first, second) = tokio::join!(tracker.finish(), tracker.finish());
-    let (first, second) = (first.expect("finished"), second.expect("finished too"));
-    assert_eq!(first.total.energy.get(), second.total.energy.get());
-    assert_eq!(first.duration, second.duration);
-
+    // The stream ends once the tracker has stopped.
     let mut ended = 0;
     while let Ok(event) = events.recv().await {
         ended += usize::from(matches!(event, TrackerEvent::SessionEnded { .. }));
