@@ -61,7 +61,7 @@ fn started_on(location: Option<record::Location>) -> Item {
         header: record::Header {
             format: record::FORMAT,
             carbontracker: "3.0.0".to_owned(),
-            frontend: "test".to_owned(),
+            frontend: record::Frontend::Python,
             command: Vec::new(),
             config: record::Config { interval_s: 1.0, pue: 1.0, components: None, location },
             epochs: None,

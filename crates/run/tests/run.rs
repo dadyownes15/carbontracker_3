@@ -42,7 +42,7 @@ fn config(sinks: Vec<Box<dyn Sink>>) -> RunConfig {
     RunConfig {
         probe: probe(),
         tracker: tracker(),
-        frontend: "test",
+        frontend: record::Frontend::Python,
         project: None,
         name: None,
         command: Vec::new(),
@@ -264,7 +264,7 @@ fn the_record_starts_with_the_run_the_probe_and_the_catalog() {
     let run = &lines[0];
     assert_eq!(
         (&run["frontend"], &run["command"]),
-        (&"test".into(), &serde_json::json!(["python", "train.py"]))
+        (&"python".into(), &serde_json::json!(["python", "train.py"]))
     );
     assert_eq!(run["epochs"], serde_json::Value::Null);
     let candidates = lines[1]["candidates"].as_array().unwrap();
@@ -571,9 +571,9 @@ fn started_comes_before_any_event_and_says_what_the_forecast_is() {
     nested(config(vec![Box::new(recorder.clone())]));
 
     let started = recorder.started.lock().unwrap().clone().expect("started");
-    assert_eq!(started.header.frontend, "test");
+    assert_eq!(started.header.frontend, record::Frontend::Python);
     assert_eq!(started.header.format, carbontracker_run::record::FORMAT);
-    assert!(started.probe.candidates.iter().any(|candidate| candidate.verdict == "serving"));
+    assert!(started.probe.candidates.iter().any(|candidate| candidate.verdict == record::Verdict::Serving));
     let kinds: Vec<_> = started.catalog.sources.values().map(|source| source.kind()).collect();
     assert_eq!(kinds.len(), 2, "{:?}", started.catalog.sources);
     assert_eq!(started.catalog.pairs.len(), 1);
@@ -1021,7 +1021,7 @@ fn a_span_started_on_a_selection_is_recorded_with_it() {
     assert_eq!(
         billed,
         [
-            ("gpu".to_owned(), record::Billed::Domains(vec!["gpu".to_owned()])),
+            ("gpu".to_owned(), record::Billed::Domains(vec![record::Domain::Gpu])),
             ("all".to_owned(), record::Billed::All),
         ]
     );

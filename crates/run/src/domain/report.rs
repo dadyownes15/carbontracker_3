@@ -25,7 +25,7 @@ pub struct Run {
     /// Where the record was read from.
     pub file: String,
     pub started: DateTime<Utc>,
-    pub frontend: String,
+    pub frontend: record::Frontend,
     pub command: Vec<String>,
     /// The project the run belongs to.
     pub project: Option<String>,

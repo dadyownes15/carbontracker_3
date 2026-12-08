@@ -172,7 +172,7 @@ impl Projection for Predictor {
             Item::Started(started) => {
                 self.fetch_timeout = started.fetch_timeout;
                 self.projected = started.probe.candidates.iter().any(|candidate| {
-                    candidate.name == "projection" && candidate.verdict == "serving"
+                    candidate.name == "projection" && candidate.verdict == record::Verdict::Serving
                 });
             }
             Item::Event(TrackerEvent::SpanStarted {
@@ -330,7 +330,7 @@ mod tests {
             header: record::Header {
                 format: record::FORMAT,
                 carbontracker: "3".to_owned(),
-                frontend: "python".to_owned(),
+                frontend: record::Frontend::Python,
                 command: Vec::new(),
                 config: record::Config {
                     interval_s: 1.0,

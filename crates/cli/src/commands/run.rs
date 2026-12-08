@@ -37,7 +37,7 @@ pub fn track(args: &Args, command: &[OsString]) -> Result<i32, String> {
     let colour = io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let console = Console { out: Box::new(io::stderr()), verbosity, colour, layout: Layout::Summary { title: name.clone() } };
     let sinks = standard_sinks(console, folder.as_ref()).map_err(|error| error.to_string())?;
-    let run = carbontracker_run::start(RunConfig { probe, tracker, frontend: "cli",
+    let run = carbontracker_run::start(RunConfig { probe, tracker, frontend: carbontracker_run::record::Frontend::Cli,
         project: args.project().map(str::to_owned),
         name: args.name().map(str::to_owned),
         command: args::hide_keys(std::env::args()),
