@@ -69,16 +69,19 @@ build.
 
 ### Blessing a record
 
-The golden files in `crates/run/tests/fixtures/records/v<N>/` are the record
-format's contract: every release must read every one of them.
+Each record format has one golden, `crates/run/tests/fixtures/records/v<N>/golden.jsonl`:
+the format's contract, which every release must read. Blessing rewrites only the
+current format's golden.
 
 ```sh
 CARBONTRACKER_BLESS=1 cargo test -p carbontracker-run --test record
 ```
 
-When the format changes on purpose, bless the current file **and keep the old
-one under a new name**, so it is still read. Never set `CARBONTRACKER_BLESS` in
-an automated run: it turns every format test into a tautology.
+Until 3.0.0, format 1 is amended in place and its golden re-blessed. A released
+format is frozen: a change to what it writes is a new format, with its own
+module, golden and converter, and the old golden is never re-blessed. Never set
+`CARBONTRACKER_BLESS` in an automated run: it turns every format test into a
+tautology.
 
 ### Ignored tests that are meant to stay ignored
 

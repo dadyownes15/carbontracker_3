@@ -38,7 +38,7 @@ pub fn report(py: Python<'_>, mut paths: Vec<PathBuf>, project: Option<String>) 
         let item = PyDict::new(py);
         item.set_item("file", &run.file)?;
         item.set_item("started", crate::convert::seconds(&run.started))?;
-        item.set_item("frontend", &run.frontend)?;
+        item.set_item("frontend", run.frontend.name())?;
         item.set_item("project", &run.project)?;
         item.set_item("name", &run.name)?;
         item.set_item("command", &run.command)?;

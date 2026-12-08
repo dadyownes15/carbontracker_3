@@ -1,10 +1,13 @@
-//! The record format, through its public seam: what [JsonlSink] writes.
+//! The record format, through its public seam: what [JsonlSink] writes and
+//! [record::read] reads.
 //!
-//! The golden files in `fixtures/records/v<N>/` are the format's contract:
-//! every release must read every one of them. `python_monitored.jsonl` is
-//! also what this release writes for a fixed run; when that changes on
-//! purpose, rewrite it with `CARBONTRACKER_BLESS=1 cargo test` and keep the
-//! old file under a new name, so it is still read.
+//! Each format has one golden, `fixtures/records/v<N>/golden.jsonl`, written
+//! by a realistic run in that format. Every release reads every one of them.
+//! The current format's golden is what this release writes for a fixed run;
+//! when that changes on purpose before the format is released, rewrite it
+//! with `CARBONTRACKER_BLESS=1 cargo test`. A released format's golden is
+//! frozen: a change to what is written is a new format, with a golden of its
+//! own.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -128,15 +131,12 @@ fn epoch(id: usize, kwh: f64, grams: f64) -> TrackerEvent {
     }
 }
 
-/// Two monitored epochs of ten, an eval span inside the first, three
-/// readouts, a refused stop, a gap; then the outcome and the session. Of
-/// three power sources, the CPU and GPU are each paired with a grid of their
-/// own, and the RAM with none.
-fn python_monitored() -> String {
-    let run = record::Header {
+/// The header [python_monitored] writes.
+fn header() -> record::Header {
+    record::Header {
         format: record::FORMAT,
         carbontracker: "3.0.0".to_owned(),
-        frontend: "python".to_owned(),
+        frontend: record::Frontend::Python,
         command: vec!["train.py".to_owned(), "--lr".to_owned(), "0.1".to_owned()],
         config: record::Config {
             interval_s: 1.0,
@@ -155,36 +155,47 @@ fn python_monitored() -> String {
         }),
         project: None,
         name: None,
-    };
+    }
+}
+
+/// The probe [python_monitored] writes.
+fn probe() -> record::Probe {
+    record::Probe {
+        candidates: vec![
+            record::Candidate {
+                name: "macmon".to_owned(),
+                verdict: record::Verdict::Serving,
+                series: vec!["cpu".to_owned()],
+            },
+            record::Candidate {
+                name: "powermetrics".to_owned(),
+                verdict: record::Verdict::Covered,
+                series: Vec::new(),
+            },
+            record::Candidate {
+                name: "electricity-maps".to_owned(),
+                verdict: record::Verdict::Serving,
+                series: vec!["DK-DK2".to_owned()],
+            },
+        ],
+    }
+}
+
+/// Two monitored epochs of ten, an eval span inside the first, three
+/// readouts, a refused stop, a gap; then the outcome and the session. Of
+/// three power sources, the CPU and GPU are each paired with a grid of their
+/// own, and the RAM with none.
+fn python_monitored() -> String {
     let out = Shared::default();
     let mut clock = 0;
     let mut sink = JsonlSink::new(out.clone()).with_clock(move || {
         clock += 1;
         t(clock * 10)
     });
-    let probe = record::Probe {
-        candidates: vec![
-            record::Candidate {
-                name: "macmon".to_owned(),
-                verdict: "serving".to_owned(),
-                series: vec!["cpu".to_owned()],
-            },
-            record::Candidate {
-                name: "powermetrics".to_owned(),
-                verdict: "covered".to_owned(),
-                series: Vec::new(),
-            },
-            record::Candidate {
-                name: "electricity-maps".to_owned(),
-                verdict: "serving".to_owned(),
-                series: vec!["DK-DK2".to_owned()],
-            },
-        ],
-    };
     let (first, eval, second) = (SpanId::new(1), SpanId::new(2), SpanId::new(3));
     sink.start(&Started {
-        header: run,
-        probe,
+        header: header(),
+        probe: probe(),
         catalog: catalog(),
         served_by: HashMap::new(),
         cooldowns: HashMap::new(),
@@ -287,18 +298,24 @@ fn python_monitored() -> String {
     String::from_utf8(out.0.lock().unwrap().clone()).unwrap()
 }
 
-/// AC/REC-4, AC/REC-6, AC/REC-7, AC/REC-8, AC/REC-9, AC/REC-10, AC/REC-11,
-/// AC/REC-12, AC/REC-13, AC/REC-14, AC/REC-15, AC/REC-16, AC/REC-17,
-/// AC/REC-22
+/// The current format's golden.
+fn golden_path() -> std::path::PathBuf {
+    Path::new(FIXTURES).join(format!("v{}/golden.jsonl", record::FORMAT))
+}
+
+/// AC/REC-25, AC/REC-27, AC/REC-3, AC/REC-6, AC/REC-7, AC/REC-8, AC/REC-9,
+/// AC/REC-10, AC/REC-11, AC/REC-12, AC/REC-13, AC/REC-14, AC/REC-15,
+/// AC/REC-16, AC/REC-17, AC/REC-22
 #[test]
-// AC/TST-26: rewritten only with CARBONTRACKER_BLESS set.
+// AC/TST-26: rewritten only with CARBONTRACKER_BLESS set, and only the
+// current format's golden.
 fn a_record_is_what_this_release_writes_for_a_fixed_run() {
-    let path = Path::new(FIXTURES).join("v1/python_monitored.jsonl");
+    let path = golden_path();
     let written = python_monitored();
     if std::env::var_os("CARBONTRACKER_BLESS").is_some() {
         std::fs::write(&path, &written).unwrap();
     }
-    let golden = std::fs::read_to_string(&path).expect("the fixture exists");
+    let golden = std::fs::read_to_string(&path).expect("the golden exists");
     assert_eq!(
         written, golden,
         "the record changed: see this file's header"
@@ -357,37 +374,154 @@ fn absent_emissions_are_null_and_each_intensity_is_the_mean_of_its_own_pairs() {
     assert_eq!(per_source["3.0"]["energy_kwh"], serde_json::json!(0.0204));
 }
 
-/// The fixture files of every format, by path.
-fn fixtures() -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    for format in std::fs::read_dir(FIXTURES).unwrap() {
-        let format = format.unwrap().path();
-        assert!(format.file_name().unwrap().to_string_lossy().starts_with('v'), "{}", format.display());
-        for file in std::fs::read_dir(&format).unwrap() {
-            found.push(file.unwrap().path());
-        }
+/// `line` parsed with the types of format `format`, and written back.
+fn reread(format: u32, line: &str) -> Result<serde_json::Value, serde_json::Error> {
+    match format {
+        1 => serde_json::to_value(serde_json::from_str::<record::v1::Record>(line)?),
+        format => panic!("no types for format {format}: add them here"),
     }
-    found.sort();
-    found
 }
 
-/// AC/REC-5, AC/REC-3
+/// AC/REC-27, AC/REC-5
 #[test]
-fn every_fixture_of_every_format_still_reads_whole() {
-    let fixtures = fixtures();
-    assert!(!fixtures.is_empty());
-    for path in fixtures {
-        let text = std::fs::read_to_string(&path).unwrap();
-        let records = record::read(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        assert_eq!(records.len(), text.lines().count(), "{}", path.display());
-        for (record, line) in records.iter().zip(text.lines()) {
-            // A fixture is in a format this release knows: every kind is known
-            // and nothing is lost on the way back.
-            assert!(!matches!(record.line, record::Line::Unknown), "{}: {line}", path.display());
-            let again = serde_json::to_value(record).unwrap();
-            assert_eq!(again, serde_json::from_str::<serde_json::Value>(line).unwrap(), "{}", path.display());
+fn each_format_has_a_golden_that_reads_with_its_own_types_and_round_trips() {
+    let mut formats: Vec<String> = std::fs::read_dir(FIXTURES)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    formats.sort();
+    let expected: Vec<String> = (1..=record::FORMAT).map(|format| format!("v{format}")).collect();
+    assert_eq!(formats, expected, "one folder per format, up to the current one");
+    for format in 1..=record::FORMAT {
+        let folder = Path::new(FIXTURES).join(format!("v{format}"));
+        let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(files, ["golden.jsonl"], "{}", folder.display());
+        let text = std::fs::read_to_string(folder.join("golden.jsonl")).unwrap();
+        let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(first["format"], format, "{}", folder.display());
+        for (number, line) in text.lines().enumerate() {
+            let again = reread(format, line).unwrap_or_else(|error| panic!("v{format} line {}: {error}", number + 1));
+            assert_eq!(again, serde_json::from_str::<serde_json::Value>(line).unwrap(), "v{format} line {}", number + 1);
         }
+        assert_eq!(record::read(&text).unwrap().len(), text.lines().count(), "v{format}");
     }
+}
+
+/// AC/REC-27, AC/REC-20
+#[test]
+fn the_current_golden_reads_back_as_what_the_run_was_given() {
+    let records = record::read(&std::fs::read_to_string(golden_path()).unwrap()).unwrap();
+    let lines: Vec<&record::Line> = records.iter().map(|record| &record.line).collect();
+    assert_eq!(lines[0], &record::Line::Run(header()));
+    assert_eq!(lines[1], &record::Line::Probe(probe()));
+
+    let record::Line::Catalog(catalog) = lines[2] else { panic!("{:?}", lines[2]) };
+    let typed: Vec<_> = catalog
+        .sources
+        .iter()
+        .map(|source| (source.id.as_str(), source.role, source.domain, source.scope, source.unit, source.fidelity))
+        .collect();
+    use record::{Domain, Fidelity::Measured, Role, Scope::DeviceTotal, Unit};
+    assert_eq!(
+        typed,
+        [
+            ("3.0", Role::Power, Some(Domain::Cpu), Some(DeviceTotal), Unit::Watts, Measured),
+            ("4.0", Role::Power, Some(Domain::Gpu), Some(DeviceTotal), Unit::Watts, Measured),
+            ("5.0", Role::Power, Some(Domain::Ram), Some(DeviceTotal), Unit::Watts, Measured),
+            ("7.0", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
+            ("8.0", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
+        ]
+    );
+
+    let readouts: Vec<&record::Readout> =
+        lines.iter().filter_map(|line| if let record::Line::Readout(readout) = line { Some(readout) } else { None }).collect();
+    assert_eq!(readouts.len(), 3);
+    let failed = |readout: &record::Readout, id: &str| {
+        let record::Failed { failure, error, .. } = &readout.failed[id];
+        (*failure, *error)
+    };
+    assert_eq!(failed(readouts[0], "7.0"), (record::Failure::Provider, Some(record::ProviderError::Unavailable)));
+    assert_eq!(readouts[1].skipped["7.0"], record::Skip::Cooldown);
+    assert_eq!(failed(readouts[2], "3.0"), (record::Failure::Panicked, None));
+    assert_eq!(failed(readouts[2], "7.0"), (record::Failure::TimedOut, None));
+
+    let billed: Vec<&record::Billed> = lines
+        .iter()
+        .filter_map(|line| if let record::Line::SpanStarted(started) = line { Some(&started.billed) } else { None })
+        .collect();
+    assert_eq!(billed, [&record::Billed::All, &record::Billed::Domains(vec![Domain::Cpu]), &record::Billed::All]);
+    assert!(lines.contains(&&record::Line::Gap {}));
+    let outcome = lines.iter().find_map(|line| if let record::Line::Outcome(outcome) = line { Some(outcome) } else { None });
+    assert_eq!(outcome.map(|outcome| (outcome.ended, outcome.epochs_done)), Some((record::Ended::Monitored, Some(2))));
+    let record::Line::Session(session) = lines.last().unwrap() else { panic!() };
+    assert!(session.intensities.iter().all(|intensity| intensity.fidelity == Measured));
+    assert_eq!(
+        session.warnings,
+        [record::Warning {
+            kind: record::WarningKind::NoIntensity,
+            samples: None,
+            sources: vec!["Apple M2 Pro (ram)".to_owned()],
+        }]
+    );
+}
+
+/// The current golden's lines, with line `number` (from 1) replaced by `with`.
+fn golden_with(number: usize, with: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut lines = lines(&std::fs::read_to_string(golden_path()).unwrap());
+    with(&mut lines[number - 1]);
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// The number, from 1, of the first golden line of `kind`.
+fn golden_line(kind: &str) -> usize {
+    let text = std::fs::read_to_string(golden_path()).unwrap();
+    1 + text.lines().position(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["kind"] == kind).unwrap()
+}
+
+/// AC/REC-26
+#[test]
+fn a_line_that_is_not_its_format_is_an_error_naming_the_line() {
+    type Change = Box<dyn FnOnce(&mut serde_json::Value)>;
+    let golden = lines(&std::fs::read_to_string(golden_path()).unwrap());
+    let billed_domains = 1 + golden.iter().position(|line| line["billed"].get("domains").is_some()).unwrap();
+    let cases: Vec<(&str, usize, Change)> = vec![
+        ("an unknown kind", golden_line("marked"), Box::new(|line| line["kind"] = "from_the_future".into())),
+        ("an unknown field", golden_line("marked"), Box::new(|line| line["later"] = true.into())),
+        ("an unknown field on a gap", golden_line("gap"), Box::new(|line| line["later"] = true.into())),
+        ("an unknown header field", 1, Box::new(|line| line["later"] = true.into())),
+        ("an unknown nested field", 1, Box::new(|line| line["config"]["later"] = true.into())),
+        ("an unknown frontend", 1, Box::new(|line| line["frontend"] = "slurmish".into())),
+        ("an unknown component", 1, Box::new(|line| line["config"]["components"] = serde_json::json!(["npu"]))),
+        ("an unknown verdict", 2, Box::new(|line| line["candidates"][0]["verdict"] = "maybe".into())),
+        ("an unknown fidelity", 3, Box::new(|line| line["sources"][0]["fidelity"] = "guessed".into())),
+        ("an unknown unit", 3, Box::new(|line| line["sources"][0]["unit"] = "kW".into())),
+        ("an unknown role", 3, Box::new(|line| line["sources"][0]["role"] = "water".into())),
+        ("an unknown scope", 3, Box::new(|line| line["sources"][0]["scope"] = "rack".into())),
+        ("an unknown failure", golden_line("readout"), Box::new(|line| line["failed"]["7.0"]["failure"] = "melted".into())),
+        ("an unknown error", golden_line("readout"), Box::new(|line| line["failed"]["7.0"]["error"] = "teapot".into())),
+        ("an unknown billed domain", billed_domains, Box::new(|line| line["billed"]["domains"] = serde_json::json!(["npu"]))),
+        ("an unknown ending", golden_line("outcome"), Box::new(|line| line["ended"] = "vanished".into())),
+        ("an unknown warning kind", golden_line("session"), Box::new(|line| line["warnings"][0]["kind"] = "odd".into())),
+        ("a warning as text", golden_line("session"), Box::new(|line| line["warnings"][0] = "no intensity".into())),
+    ];
+    for (case, number, change) in cases {
+        let error = record::read(&golden_with(number, change)).expect_err(case);
+        assert!(error.starts_with(&format!("line {number}: ")), "{case}: {error}");
+    }
+    let skipped = golden_line("readout") + 1;
+    let error = record::read(&golden_with(skipped, |line| line["skipped"]["7.0"] = "napping".into())).unwrap_err();
+    assert!(error.starts_with(&format!("line {skipped}: ")), "{error}");
+}
+
+/// AC/REC-26
+#[test]
+fn a_cut_off_last_line_is_dropped_and_the_rest_reads() {
+    let text = std::fs::read_to_string(golden_path()).unwrap();
+    let whole = record::read(&text).unwrap();
+    let last = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+    let cut = &text[..last + (text.len() - last) / 2];
+    let read = record::read(cut).unwrap();
+    assert_eq!(read, whole[..whole.len() - 1]);
 }
 
 /// AC/REC-2
@@ -405,17 +539,7 @@ fn a_reader_takes_every_format_up_to_its_own_and_rejects_newer() {
     }
     let error = record::read(&header(record::FORMAT + 1)).unwrap_err();
     assert!(error.contains(&format!("format {}", record::FORMAT + 1)), "{error}");
-}
-
-/// AC/REC-3
-#[test]
-fn a_kind_or_field_from_a_later_version_is_skipped() {
-    let future: record::Record =
-        serde_json::from_str(r#"{"at":"2026-10-25T10:00:00Z","kind":"from_the_future","x":1}"#).unwrap();
-    assert_eq!(future.line, record::Line::Unknown);
-    let marked: record::Record =
-        serde_json::from_str(r#"{"at":"2026-10-25T10:00:00Z","kind":"marked","span":2,"work":[],"later":true}"#).unwrap();
-    assert_eq!(marked.line, record::Line::Marked(record::Marked { span: 2, work: Vec::new() }));
+    assert!(record::read(&header(0)).unwrap_err().contains("format 0"));
 }
 
 /// AC/REC-21
@@ -429,4 +553,13 @@ fn the_record_types_name_nothing_of_the_engine() {
             assert!(!text.contains(word), "{} names {word}", path.display());
         }
     }
+}
+
+/// AC/REC-31: the lint that refuses a `_ =>` arm, and so a
+/// `#[non_exhaustive]` engine enum, in the writer's mapping. `make lint`
+/// enforces it; this keeps it from being taken out.
+#[test]
+fn the_writers_mapping_refuses_a_wildcard_arm() {
+    let encode = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domain/encode.rs")).unwrap();
+    assert!(encode.contains("#![deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]"));
 }

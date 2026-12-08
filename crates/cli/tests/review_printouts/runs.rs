@@ -358,7 +358,11 @@ impl Run {
         let mut header = record::Header {
             format: record::FORMAT,
             carbontracker: "3.0.0".to_owned(),
-            frontend: frontend.to_owned(),
+            frontend: match frontend {
+                "cli" => record::Frontend::Cli,
+                "python" => record::Frontend::Python,
+                other => panic!("no frontend {other}"),
+            },
             command: vec!["python".to_owned(), "train.py".to_owned()],
             config: record::Config { interval_s: 1.0, pue: 1.58, components: None, location: None },
             epochs: None,
@@ -374,7 +378,7 @@ impl Run {
                 .values()
                 .map(|name| record::Candidate {
                     name: (*name).to_owned(),
-                    verdict: "serving".to_owned(),
+                    verdict: record::Verdict::Serving,
                     series: Vec::new(),
                 })
                 .collect(),

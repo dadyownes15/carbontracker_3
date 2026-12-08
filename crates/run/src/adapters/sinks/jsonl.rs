@@ -77,7 +77,7 @@ impl Sink for JsonlSink {
     }
 
     fn gap(&mut self) -> io::Result<()> {
-        self.write(None, Line::Gap)
+        self.write(None, Line::Gap {})
     }
 
     fn outcome(&mut self, outcome: &Outcome) -> io::Result<()> {
@@ -153,7 +153,7 @@ mod tests {
         let kept = Kept::default();
         let mut lines = LineWriter::new(BufWriter::new(kept.clone()));
         for count in 1..=3 {
-            lines.write(&Record { at: chrono::DateTime::UNIX_EPOCH, line: Line::Gap }).unwrap();
+            lines.write(&Record { at: chrono::DateTime::UNIX_EPOCH, line: Line::Gap {} }).unwrap();
             let flushed = String::from_utf8(kept.flushed.lock().unwrap().clone()).unwrap();
             assert_eq!(flushed.lines().count(), count, "{flushed:?}");
         }

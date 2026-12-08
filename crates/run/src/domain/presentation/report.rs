@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{clock, equivalents, significant};
-use crate::domain::record::{Ended, Outcome};
+use crate::domain::record::{Ended, Frontend, Outcome};
 use crate::domain::report::{Report, Run, Total};
 
 /// Shown where a value is absent.
@@ -80,7 +80,7 @@ pub fn runs_csv(report: &Report) -> String {
         let cells = [
             run.file.clone(),
             run.started.to_rfc3339(),
-            run.frontend.clone(),
+            run.frontend.name().to_owned(),
             run.project.clone().unwrap_or_default(),
             run.name.clone().unwrap_or_default(),
             tracked(run),
@@ -187,8 +187,8 @@ fn unreadable(report: &Report) -> Vec<String> {
 /// The command a run tracked: for the CLI its span, never carbontracker's own
 /// argv.
 fn tracked(run: &Run) -> String {
-    match (&run.first_root_span, run.frontend.as_str()) {
-        (Some(tracked), "cli") => tracked.clone(),
+    match (&run.first_root_span, run.frontend) {
+        (Some(tracked), Frontend::Cli) => tracked.clone(),
         _ => run.command.join(" "),
     }
 }

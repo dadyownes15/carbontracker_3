@@ -28,8 +28,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct RunConfig {
     pub probe: ProbeConfig,
     pub tracker: TrackerConfig,
-    /// The record's `frontend`: `cli`, `python`, `slurm`.
-    pub frontend: &'static str,
+    /// The record's `frontend`.
+    pub frontend: record::Frontend,
     /// The project the run belongs to; checked with [check_project](crate::check_project).
     pub project: Option<String>,
     /// The run's name, for people.
@@ -118,7 +118,7 @@ pub fn start<P: Projection>(
 fn begin(
     probe: ProbeConfig,
     tracker: TrackerConfig,
-    frontend: &'static str,
+    frontend: record::Frontend,
     project: Option<String>,
     name: Option<String>,
     command: Vec<String>,
@@ -137,7 +137,7 @@ fn begin(
     let header = record::Header {
         format: record::FORMAT,
         carbontracker: VERSION.to_owned(),
-        frontend: frontend.to_owned(),
+        frontend,
         command,
         config: record::Config {
             interval_s: tracker.readout_interval.as_secs_f64(),

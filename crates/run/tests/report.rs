@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use carbontracker_run::{Report, read_report};
 use serde_json::{Value, json};
 
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/records/v1/python_monitored.jsonl");
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/records/v1/golden.jsonl");
 
 /// A run's lines, as a writer would leave them: one JSON object per line.
 struct Lines(Vec<Value>);
@@ -67,11 +67,11 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-12
 }
 
-/// AC/REC-5, AC/FE-21
+/// AC/REC-26, AC/FE-21
 #[test]
 fn the_v1_fixture_reads_as_one_complete_run() {
     let text = std::fs::read_to_string(FIXTURE).unwrap();
-    let report = report(&[("python_monitored.jsonl", text)]);
+    let report = report(&[("golden.jsonl", text)]);
     assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
     assert_eq!(report.runs.len(), 1);
     let run = &report.runs[0];
@@ -168,15 +168,15 @@ fn a_last_line_cut_off_is_ignored() {
     assert_eq!(report.spans()[0].count, 1);
 }
 
-/// AC/REC-3
+/// AC/REC-26, AC/FE-24
 #[test]
-fn unknown_kinds_are_skipped() {
+fn an_unknown_kind_makes_the_file_unreadable_naming_the_line() {
     let lines = Lines::started("2026-10-25T10:00:00Z", "a")
         .line(json!({"at": "2026-10-25T10:30:00Z", "kind": "from_the_future", "x": 1}))
         .session(1.0, 1.0, None);
     let report = report(&[("a.ct", lines.text())]);
-    assert!(report.unreadable.is_empty());
-    assert_eq!(report.total().runs, 1);
+    assert!(report.runs.is_empty());
+    assert!(report.unreadable[0].reason.starts_with("line 2: "), "{}", report.unreadable[0].reason);
 }
 
 /// AC/FE-25

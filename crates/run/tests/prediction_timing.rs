@@ -125,7 +125,7 @@ fn config(world: &World, out: &Shared) -> RunConfig {
             ..ProbeConfig::default()
         },
         tracker,
-        frontend: "test",
+        frontend: carbontracker_run::record::Frontend::Python,
         project: None,
         name: None,
         command: Vec::new(),
