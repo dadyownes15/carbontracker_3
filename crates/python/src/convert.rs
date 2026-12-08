@@ -63,7 +63,12 @@ pub fn session<'py>(py: Python<'py>, report: &SessionReport) -> PyResult<Bound<'
         intensities.set_item(id.to_string(), source(py, id, description)?)?;
     }
     dict.set_item("intensities", intensities)?;
-    dict.set_item("warnings", report.warnings.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let warnings: Vec<String> = report
+        .warnings
+        .iter()
+        .map(|warning| presentation::report_warning(warning, &report.sources, &report.intensities))
+        .collect();
+    dict.set_item("warnings", warnings)?;
     Ok(dict)
 }
 
@@ -102,7 +107,7 @@ pub fn span<'py>(py: Python<'py>, report: &SpanReport, paced: &[SourceId]) -> Py
             ReportWarning::NoSelectedSources => true,
             _ => false,
         })
-        .map(ToString::to_string)
+        .map(|warning| presentation::report_warning(warning, &report.sources, &report.intensities))
         .collect();
     dict.set_item("warnings", warnings)?;
     Ok(dict)

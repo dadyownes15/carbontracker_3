@@ -251,7 +251,8 @@ fn fidelity(fidelity: Fidelity) -> record::Fidelity {
     }
 }
 
-/// A report's warnings as data: their kind and the sources they concern.
+/// A report's warnings as data: their kind and the ids of the sources they
+/// concern.
 fn warnings(warnings: &[ReportWarning]) -> Vec<record::Warning> {
     warnings.iter().map(warning).collect()
 }
@@ -259,14 +260,14 @@ fn warnings(warnings: &[ReportWarning]) -> Vec<record::Warning> {
 fn warning(warning: &ReportWarning) -> record::Warning {
     let (kind, samples, sources) = match warning {
         ReportWarning::ThinCoverage { samples, sources } => {
-            (record::WarningKind::ThinCoverage, Some(*samples as u64), sources.clone())
+            (record::WarningKind::ThinCoverage, Some(*samples as u64), sources.as_slice())
         }
-        ReportWarning::NoIntensity { sources } => (record::WarningKind::NoIntensity, None, sources.clone()),
-        ReportWarning::HeldIntensity { sources } => (record::WarningKind::HeldIntensity, None, sources.clone()),
-        ReportWarning::Estimated { sources } => (record::WarningKind::Estimated, None, sources.clone()),
-        ReportWarning::NoSelectedSources => (record::WarningKind::NoSelectedSources, None, Vec::new()),
+        ReportWarning::NoIntensity { sources } => (record::WarningKind::NoIntensity, None, sources.as_slice()),
+        ReportWarning::HeldIntensity { sources } => (record::WarningKind::HeldIntensity, None, sources.as_slice()),
+        ReportWarning::Estimated { sources } => (record::WarningKind::Estimated, None, sources.as_slice()),
+        ReportWarning::NoSelectedSources => (record::WarningKind::NoSelectedSources, None, [].as_slice()),
     };
-    record::Warning { kind, samples, sources }
+    record::Warning { kind, samples, sources: sources.iter().map(ToString::to_string).collect() }
 }
 
 fn skipped(skip: Skip) -> record::Skip {
@@ -461,11 +462,13 @@ mod tests {
         );
     }
 
+    /// A warning names its sources by id, never by label.
     /// AC/REC-31
     #[test]
     fn every_warning_is_recorded_as_data() {
-        let sources = || vec!["Apple M2 Pro (ram)".to_owned()];
-        let recorded = |kind, samples| record::Warning { kind, samples, sources: sources() };
+        let ram = SourceId::new(carbontracker::ProviderId(3), 1);
+        let sources = || vec![ram];
+        let recorded = |kind, samples| record::Warning { kind, samples, sources: vec!["3.1".to_owned()] };
         for (given, expected) in [
             (ReportWarning::ThinCoverage { samples: 1, sources: sources() }, recorded(record::WarningKind::ThinCoverage, Some(1))),
             (ReportWarning::NoIntensity { sources: sources() }, recorded(record::WarningKind::NoIntensity, None)),

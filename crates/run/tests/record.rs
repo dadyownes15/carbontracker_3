@@ -301,7 +301,7 @@ fn python_monitored() -> String {
         samples: HashMap::from([(cpu(), 123), (gpu(), 120), (ram(), 61)]),
         warnings: Vec::new(),
     };
-    session.warnings.push(ReportWarning::NoIntensity { sources: vec!["Apple M2 Pro (ram)".to_owned()] });
+    session.warnings.push(ReportWarning::NoIntensity { sources: vec![ram()] });
     sink.event(&TrackerEvent::SessionEnded {
         report: Arc::new(session),
     })
@@ -469,11 +469,7 @@ fn the_current_golden_reads_back_as_what_the_run_was_given() {
     assert!(session.intensities.iter().all(|intensity| intensity.fidelity == Measured));
     assert_eq!(
         session.warnings,
-        [record::Warning {
-            kind: record::WarningKind::NoIntensity,
-            samples: None,
-            sources: vec!["Apple M2 Pro (ram)".to_owned()],
-        }]
+        [record::Warning { kind: record::WarningKind::NoIntensity, samples: None, sources: vec!["5.0".to_owned()] }]
     );
 }
 

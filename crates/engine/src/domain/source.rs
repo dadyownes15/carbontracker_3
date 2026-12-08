@@ -130,73 +130,6 @@ pub fn independent_sources<Id: Copy>(sources: &HashMap<Id, SourceDescription>) -
         .collect()
 }
 
-/// Plain words, e.g. `Apple M2 Pro (cpu)` or `modelled grid DK`. Only a
-/// fidelity other than measured is named.
-impl fmt::Display for SourceDescription {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Power { device_name, domain, scope, fidelity, .. } => {
-                formatter.write_str(&power_label(device_name, &[*domain], scope, *fidelity))
-            }
-            Self::Intensity { location, fidelity } => {
-                write!(formatter, "{}", qualified(*fidelity))?;
-                match location {
-                    Some(GridLocation::Global) | None => formatter.write_str("world-average grid"),
-                    Some(location) => write!(formatter, "grid {location}"),
-                }
-            }
-        }
-    }
-}
-
-/// The labels of `sources`, one per device, scope and fidelity, sorted. A
-/// device's domains are listed in source order.
-pub fn labels<'a>(sources: impl IntoIterator<Item = (&'a SourceId, &'a SourceDescription)>) -> Vec<String> {
-    let mut sources: Vec<_> = sources.into_iter().collect();
-    sources.sort_by_key(|(id, _)| **id);
-    let mut devices: Vec<(Device, Vec<PowerDomain>)> = Vec::new();
-    let mut labels = Vec::new();
-    for (_, description) in sources {
-        match description {
-            SourceDescription::Power { device_name, domain, scope, fidelity, .. } => {
-                let key = (device_name.as_str(), scope, *fidelity);
-                match devices.iter_mut().find(|(seen, _)| *seen == key) {
-                    Some((_, domains)) => domains.push(*domain),
-                    None => devices.push((key, vec![*domain])),
-                }
-            }
-            intensity => labels.push(intensity.to_string()),
-        }
-    }
-    labels.extend(
-        devices.into_iter().map(|((device, scope, fidelity), domains)| power_label(device, &domains, scope, fidelity)),
-    );
-    labels.sort();
-    labels
-}
-
-/// A device's name, scope and fidelity: what a label groups domains by.
-type Device<'a> = (&'a str, &'a PowerScope, Fidelity);
-
-fn power_label(device: &str, domains: &[PowerDomain], scope: &PowerScope, fidelity: Fidelity) -> String {
-    let domains: Vec<String> = domains.iter().map(ToString::to_string).collect();
-    let scope = match scope {
-        PowerScope::DeviceTotal => String::new(),
-        PowerScope::Process { pid } => format!(" for process {pid}"),
-        PowerScope::Job { job_id } => format!(" for job {job_id}"),
-        PowerScope::Container { container_id } => format!(" for container {container_id}"),
-    };
-    format!("{}{device} ({}){scope}", qualified(fidelity), domains.join(", "))
-}
-
-/// `modelled ` and the like; empty for a measured source.
-fn qualified(fidelity: Fidelity) -> String {
-    match fidelity {
-        Fidelity::Measured => String::new(),
-        other => format!("{other} "),
-    }
-}
-
 /// How close a number is to the thing it describes. Ordered best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -713,39 +646,5 @@ mod tests {
                 SourceKind::Power | SourceKind::Intensity => {}
             }
         }
-    }
-
-    fn on(device: &str, domain: PowerDomain, scope: PowerScope, fidelity: Fidelity) -> SourceDescription {
-        SourceDescription::Power { device_name: device.into(), domain, scope, sample_kind: SampleKind::Instant, fidelity }
-    }
-
-    #[test]
-    fn a_source_reads_as_plain_words() {
-        let grid = |location, fidelity| SourceDescription::Intensity { location: Some(location), fidelity }.to_string();
-        let m2 = "Apple M2 Pro";
-        assert_eq!(on(m2, PowerDomain::Cpu, PowerScope::DeviceTotal, Fidelity::Measured).to_string(), "Apple M2 Pro (cpu)");
-        assert_eq!(
-            on(m2, PowerDomain::Gpu, PowerScope::Process { pid: 7 }, Fidelity::Modelled).to_string(),
-            "modelled Apple M2 Pro (gpu) for process 7"
-        );
-        assert_eq!(grid(GridLocation::Country { country_code: "dk".into() }, Fidelity::Modelled), "modelled grid DK");
-        assert_eq!(grid(GridLocation::Zone { zone_id: "DK-DK2".into() }, Fidelity::Measured), "grid DK-DK2");
-        assert_eq!(grid(GridLocation::Global, Fidelity::Assumed), "assumed world-average grid");
-    }
-
-    #[test]
-    fn labels_name_each_device_once_with_its_domains_in_source_order() {
-        let m2 = "Apple M2 Pro";
-        let sources = HashMap::from([
-            (SourceId::for_test(0, 2), on(m2, PowerDomain::Ane, PowerScope::DeviceTotal, Fidelity::Measured)),
-            (SourceId::for_test(0, 0), on(m2, PowerDomain::Cpu, PowerScope::DeviceTotal, Fidelity::Measured)),
-            (SourceId::for_test(0, 1), on(m2, PowerDomain::Gpu, PowerScope::DeviceTotal, Fidelity::Measured)),
-            (SourceId::for_test(1, 0), on("A100", PowerDomain::Gpu, PowerScope::DeviceTotal, Fidelity::Measured)),
-            (SourceId::for_test(2, 0), on(m2, PowerDomain::Ram, PowerScope::DeviceTotal, Fidelity::Modelled)),
-        ]);
-        assert_eq!(
-            labels(sources.iter()),
-            vec!["A100 (gpu)", "Apple M2 Pro (cpu, gpu, ane)", "modelled Apple M2 Pro (ram)"]
-        );
     }
 }

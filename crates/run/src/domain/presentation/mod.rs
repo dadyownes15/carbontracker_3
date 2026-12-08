@@ -5,7 +5,7 @@
 //! and when to print them.
 //!
 //! - this module: the line prefix, labels and number formatting;
-//! - [labels]: probe verdicts in words;
+//! - [labels]: sources, warnings and probe verdicts in words;
 //! - [console]: the blocks printed before and after a run;
 //! - [events]: one line per engine event, for `-v`;
 //! - [report]: runs read back from their records.
@@ -22,7 +22,7 @@ use std::time::Duration;
 use carbontracker::{GridLocation, PowerDomain, PowerUsageEffectiveness, SourceDescription};
 
 pub use console::*;
-pub use labels::{probe_step, verdict};
+pub use labels::{label, labels, probe_step, qualified, report_warning, verdict};
 
 /// The prefix of every printed line.
 pub const PREFIX: &str = "CarbonTracker: ";

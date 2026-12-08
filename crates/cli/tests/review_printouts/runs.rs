@@ -75,7 +75,7 @@ pub fn cli() -> Vec<Case> {
             {
                 let mut run = Run::new(Verbosity::Normal, summary(), Some(LOGS));
                 run.start(mac(), "cli");
-                let cpu = vec!["Apple M2 Pro (cpu)".to_owned()];
+                let cpu = vec![id(1, 0)];
                 let warnings = vec![
                     ReportWarning::ThinCoverage { samples: 0, sources: cpu.clone() },
                     ReportWarning::NoIntensity { sources: cpu },
@@ -310,6 +310,8 @@ struct Run {
     spans: usize,
     /// Seconds since the run began, for event times.
     at: i64,
+    /// What the started host's sources are, for the span reports.
+    sources: HashMap<SourceId, SourceDescription>,
 }
 
 impl Run {
@@ -320,7 +322,7 @@ impl Run {
             second += 1;
             format!("14:{:02}:{:02}", 3 + second / 60, second % 60)
         });
-        Self { out, sink, predictor: None, spans: 0, at: 0 }
+        Self { out, sink, predictor: None, spans: 0, at: 0, sources: HashMap::new() }
     }
 
     fn predicting(mut self, epochs: usize, predict_after: usize, monitor: Option<usize>, forecast: Forecast) -> Self {
@@ -390,6 +392,7 @@ impl Run {
                 })
                 .collect(),
         };
+        self.sources = host.catalog.sources.clone();
         self.feed(Item::Started(Arc::new(Started { header, probe, catalog: host.catalog, served_by: host.served_by, cooldowns: Default::default(), fetch_timeout: std::time::Duration::from_secs(10), forecast: host.forecast })))
     }
 
@@ -416,7 +419,7 @@ impl Run {
             });
             self.at += duration.as_secs() as i64;
             self.event(TrackerEvent::SpanStopped { span, work: Work::default(), at: t(self.at) });
-            self.event(settled(span, "epoch", duration, kwh, grams, Vec::new()));
+            self.event(settled(span, "epoch", duration, (kwh, grams), Vec::new(), &self.sources));
         }
     }
 
@@ -462,10 +465,10 @@ impl Run {
             at: t(31),
         });
         self.event(TrackerEvent::SpanStopped { span: eval, work: Work::default(), at: t(31) });
-        let thin = vec![ReportWarning::ThinCoverage { samples: 1, sources: vec!["GPU".to_owned()] }];
-        self.event(settled(eval, "eval", Duration::from_millis(800), 0.0000008, 0.00012, thin));
+        let thin = vec![ReportWarning::ThinCoverage { samples: 1, sources: vec![id(1, 0)] }];
+        self.event(settled(eval, "eval", Duration::from_millis(800), (0.0000008, 0.00012), thin, &self.sources));
         self.event(TrackerEvent::SpanStopped { span: epoch, work: Work::default(), at: t(40) });
-        self.event(settled(epoch, "epoch", Duration::from_secs(40), 0.0021, 0.31, Vec::new()));
+        self.event(settled(epoch, "epoch", Duration::from_secs(40), (0.0021, 0.31), Vec::new(), &self.sources));
         self.event(TrackerEvent::CommandRefused { span: eval, error: TrackerError::AlreadyClosed(eval) });
     }
 
@@ -681,13 +684,21 @@ fn session(host: &Host, seconds: u64, kwh: f64, grams: f64, warnings: Vec<Report
     }
 }
 
-fn settled(span: SpanId, name: &str, duration: Duration, kwh: f64, grams: f64, warnings: Vec<ReportWarning>) -> TrackerEvent {
+/// `span` settled having used `(kwh, grams)`, over the host's `sources`.
+fn settled(
+    span: SpanId,
+    name: &str,
+    duration: Duration,
+    (kwh, grams): (f64, f64),
+    warnings: Vec<ReportWarning>,
+    sources: &HashMap<SourceId, SourceDescription>,
+) -> TrackerEvent {
     TrackerEvent::SpanSettled {
         report: Arc::new(SpanReport {
             span_id: span,
             span_name: name.to_owned(),
             per_source: HashMap::new(),
-            sources: HashMap::new(),
+            sources: sources.clone(),
             total: usage(kwh, grams),
             exclusive: usage(kwh, grams),
             intensities: HashMap::new(),

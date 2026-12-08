@@ -391,8 +391,13 @@ async fn a_span_shorter_than_the_interval_warns_about_its_coverage() {
         "a span this short must warn, got {:?}",
         profile.warnings
     );
-    let text = profile.warnings[0].to_string();
-    assert!(text.contains("sample"), "unhelpful warning text: {text}");
+    // The warning names its sources by id, each one the report describes.
+    let thin = profile.warnings.iter().find_map(|warning| match warning {
+        carbontracker::ReportWarning::ThinCoverage { sources, .. } => Some(sources),
+        _ => None,
+    });
+    let thin = thin.expect("a thin-coverage warning");
+    assert!(!thin.is_empty() && thin.iter().all(|id| profile.sources.contains_key(id)), "{thin:?}");
 }
 
 /// The pinned source is `System`, so selecting it matches the default.
