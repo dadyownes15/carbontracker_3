@@ -49,10 +49,10 @@ fn sum(per_source: &HashMap<SourceId, Usage>, counted: &[SourceId]) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{GramsCo2e, Joules, ProviderId};
+    use crate::domain::{Grams, Joules, ProviderId};
 
     fn usage(joules: f64, grams: Option<f64>) -> Usage {
-        Usage { energy: Joules::new(joules).unwrap(), emissions: grams.map(|g| GramsCo2e::new(g).unwrap()) }
+        Usage { energy: Joules::new(joules).unwrap(), emissions: grams.map(|g| Grams::new(g).unwrap()) }
     }
 
     /// AC/PROF-45

@@ -11,12 +11,23 @@ from .report import report
 
 
 def aggregate_consumption(log_dir) -> Tuple[float, float, Dict[str, float]]:
-    """The complete runs under ``log_dir``: (kWh, gCO2eq, {unit: amount}).
-    The CO2eq is NaN when no run had a grid intensity."""
+    """The complete runs under ``log_dir``: (kWh, grams, {unit: amount}).
+    The grams are NaN when no run had a grid intensity. What equivalents
+    there are need CO2eq.
+
+    Raises:
+        ValueError: when the runs' grams count different things, such as
+            gCO2 and gCO2eq, which can't be added into one figure.
+    """
     total = report(log_dir).total
-    if total.emissions_g is None:
+    if not total.emissions_g:
         return total.energy_kwh, math.nan, {}
-    return total.energy_kwh, total.emissions_g, dict(_native.equivalents(total.emissions_g))
+    if len(total.emissions_g) > 1:
+        units = ", ".join(sorted(total.emissions_g))
+        raise ValueError(f"the runs under {log_dir} count different things ({units}), which can't be added")
+    ((unit, grams),) = total.emissions_g.items()
+    equivalents = dict(_native.equivalents(grams)) if unit == "gCO2eq" else {}
+    return total.energy_kwh, grams, equivalents
 
 
 def print_aggregate(log_dir) -> None:

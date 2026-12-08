@@ -3,6 +3,7 @@
 
 use carbontracker::{SampleKind, Sample, SourceDescription, SpanReport};
 
+use super::unit::{emissions_label, emissions_symbol, per_kwh, unit_of};
 use super::{clock, significant};
 
 /// Said when events were lost.
@@ -37,22 +38,23 @@ pub fn figure(description: Option<&SourceDescription>, samples: &[Sample]) -> Op
             ..
         }) => format!("{latest} J"),
         Some(SourceDescription::Power { .. }) => format!("{latest} W"),
-        Some(SourceDescription::Intensity { .. }) => format!("{latest} gCO2eq/kWh"),
+        Some(SourceDescription::Intensity { unit, .. }) => format!("{latest} {}", per_kwh(*unit)),
         None => latest,
     })
 }
 
-/// A settled span's line.
+/// A settled span's line, its emissions in its intensity's unit.
 pub fn settled(report: &SpanReport) -> String {
     let usage = report.total;
+    let unit = unit_of(&report.intensities);
     format!(
         "{} settled: {}, {} kWh, {}",
         report.span_name,
         clock(report.duration),
         significant(usage.energy.to_kilowatt_hours().get()),
         usage.emissions.map_or_else(
-            || "CO2eq unknown".to_owned(),
-            |grams| format!("{} gCO2eq", significant(grams.get()))
+            || format!("{} unknown", emissions_label(unit)),
+            |grams| format!("{} {}", significant(grams.get()), emissions_symbol(unit))
         ),
     )
 }

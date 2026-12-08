@@ -43,9 +43,9 @@ pub use domain::{Reply, TrackerQuery};
 
 // What the sources are.
 pub use domain::{
-    CatalogReport, Fidelity, PowerScope, ProviderId, SampleKind, SourceDescription, SourceId,
+    CatalogReport, Fidelity, IntensityUnit, PowerScope, ProviderId, SampleKind, SourceDescription, SourceId,
     SourceKind,
 };
 
 // Units.
-pub use domain::{GramsCo2e, GramsCo2ePerKwh, Joules, KilowattHours, Timestamp, UnitError, Watts};
+pub use domain::{Grams, GramsPerKwh, Joules, KilowattHours, Timestamp, UnitError, Watts};

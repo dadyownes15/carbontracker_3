@@ -13,6 +13,7 @@ use crate::adapters::intensity::neso::{probe_neso, probe_neso_forecast, Api, NES
 use crate::domain::location::{Coordinates, CountryCode, Estimate, Location};
 use crate::ports::Outcome;
 use carbontracker::ProviderId;
+use carbontracker::IntensityUnit;
 
 pub(super) const INTENSITY: &str = include_str!("fixtures/neso/intensity.json");
 const INTENSITY_PT24H: &str = include_str!("fixtures/neso/intensity_pt24h.json");
@@ -125,7 +126,8 @@ async fn gb_is_read_from_the_latest_national_actual_and_reported_once() {
         described(&outcome),
         SourceDescription::Intensity {
             location: Some(GridLocation::Zone { zone_id: "GB".to_owned() }),
-            fidelity: Fidelity::Measured
+            fidelity: Fidelity::Measured,
+            unit: IntensityUnit::GramsCo2, // AC/PROV-56: NESO counts CO2 alone.
         }
     );
     let [first, second] = read_twice(outcome).await;
@@ -163,7 +165,8 @@ async fn a_region_is_read_from_the_current_half_hours_forecast() {
         described(&outcome),
         SourceDescription::Intensity {
             location: Some(GridLocation::Zone { zone_id: "GB-NESO-13".to_owned() }),
-            fidelity: Fidelity::Measured
+            fidelity: Fidelity::Measured,
+            unit: IntensityUnit::GramsCo2, // AC/PROV-56: NESO counts CO2 alone.
         }
     );
     let [first, second] = read_twice(outcome).await;

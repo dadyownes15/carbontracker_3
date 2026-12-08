@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use carbontracker::{GridLocation, GridLocationError, PowerDomain, SourceDescription};
-use carbontracker::{GramsCo2ePerKwh, Watts};
+use carbontracker::{GramsPerKwh, Watts};
 
 /// What to probe for. `ProbeConfig::default()` measures every power domain it
 /// can find against the grid where it estimates the host is.
@@ -132,7 +132,7 @@ pub struct Pinned {
     /// A fixed draw replacing every probed power source.
     pub power: Option<Watts>,
     /// A fixed grid intensity replacing every probed intensity and forecast.
-    pub intensity: Option<GramsCo2ePerKwh>,
+    pub intensity: Option<GramsPerKwh>,
     /// A fixed CPU draw replacing probing for the CPU domain only.
     pub cpu_power: Option<Watts>,
     /// A fixed GPU draw replacing probing for the GPU domain only.

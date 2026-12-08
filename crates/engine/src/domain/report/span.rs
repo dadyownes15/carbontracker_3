@@ -158,8 +158,9 @@ fn span_warnings(selection: &SourceSelection, coverage: &Coverage, estimated: Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IntensityUnit;
     use crate::domain::{
-        Fidelity, GramsCo2e, Joules, PowerDomain, PowerScope, PowerUsageEffectiveness, ProviderId,
+        Fidelity, Grams, Joules, PowerDomain, PowerScope, PowerUsageEffectiveness, ProviderId,
         ReadoutId, Sample, SampleKind, SampleStore, SourceCatalog,
     };
 
@@ -266,7 +267,7 @@ mod tests {
         for id in [dk1(), se3()] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Measured },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Measured, unit: IntensityUnit::GramsCo2eq },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1()), (gpu(), se3())]);
@@ -274,7 +275,7 @@ mod tests {
     }
 
     fn used(joules: f64, grams: Option<f64>) -> Usage {
-        Usage { energy: Joules::new(joules).unwrap(), emissions: grams.map(|g| GramsCo2e::new(g).unwrap()) }
+        Usage { energy: Joules::new(joules).unwrap(), emissions: grams.map(|g| Grams::new(g).unwrap()) }
     }
 
     /// The warnings for a span over CPU and GPU with these counts and usage.
@@ -407,7 +408,7 @@ mod tests {
         for id in [dk1, se3] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1), (gpu(), se3)]);
@@ -493,7 +494,7 @@ mod tests {
         let with = |cpu_fidelity, grid_fidelity| SourceCatalog {
             descriptions: HashMap::from([
                 (cpu(), power(PowerDomain::Cpu, cpu_fidelity)),
-                (dk1(), SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: grid_fidelity }),
+                (dk1(), SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: grid_fidelity, unit: IntensityUnit::GramsCo2eq }),
             ]),
             pairs: HashMap::from([(cpu(), dk1())]),
         };

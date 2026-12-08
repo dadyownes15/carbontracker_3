@@ -8,13 +8,15 @@
 //! - [labels]: sources, warnings and probe verdicts in words;
 //! - [console]: the blocks printed before and after a run;
 //! - [events]: one line per engine event, for `-v`;
-//! - [report]: runs read back from their records.
+//! - [report]: runs read back from their records;
+//! - [unit]: what an intensity's grams count, in symbols.
 
 pub mod console;
 pub mod events;
 pub mod labels;
 pub mod paint;
 pub mod report;
+pub mod unit;
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -207,7 +209,7 @@ pub fn caveat(description: &SourceDescription) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use carbontracker::{Fidelity, SampleKind, PowerScope};
+    use carbontracker::{Fidelity, IntensityUnit, SampleKind, PowerScope};
 
     use super::*;
 
@@ -268,6 +270,7 @@ mod tests {
                 country_code: "DK".to_owned(),
             }),
             fidelity: Fidelity::Modelled,
+            unit: IntensityUnit::GramsCo2eq,
         };
         assert_eq!(
             caveat(&country).unwrap(),

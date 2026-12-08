@@ -1,7 +1,7 @@
 //! Building [Sources] through the public provider port, as a registry does.
 
 use carbontracker::{
-    Fidelity, GridLocation, PowerDomain, PowerScope, Provider, ProviderError, ProviderId,
+    Fidelity, GridLocation, IntensityUnit, PowerDomain, PowerScope, Provider, ProviderError, ProviderId,
     ProviderResponse, SampleKind, SourceDescription, SourceId, Sources, SourcesError,
 };
 
@@ -25,7 +25,7 @@ fn power() -> SourceDescription {
 }
 
 fn grid() -> SourceDescription {
-    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated }
+    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated }
 }
 
 /// AC/ENG-36

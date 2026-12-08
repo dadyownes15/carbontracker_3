@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use carbontracker::{Cooldown, Fidelity, GridLocation, Provider, ProviderId, SourceDescription, SourceId, Sources};
 
-use crate::adapters::intensity::constant::WORLD_AVERAGE_G_CO2_PER_KWH;
+use crate::adapters::intensity::constant::WORLD_AVERAGE_G_PER_KWH;
 use crate::application::forecaster::Forecaster;
 use crate::application::registry::flat;
 use crate::domain::location::Location;
@@ -93,7 +93,7 @@ impl Resolution {
         // The forecast chain always ends in a projection.
         let forecaster = self.forecaster.unwrap_or_else(|| {
             let day = std::time::Duration::from_secs(24 * 60 * 60);
-            flat(WORLD_AVERAGE_G_CO2_PER_KWH, Some(GridLocation::Global), day, Fidelity::Assumed, "projection")
+            flat(WORLD_AVERAGE_G_PER_KWH, Some(GridLocation::Global), day, Fidelity::Assumed, "projection")
         });
         (sources, forecaster)
     }

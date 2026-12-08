@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use carbontracker::{Fidelity, GramsCo2ePerKwh, GridLocation, Sample, TrackerConfig, Watts};
+use carbontracker::{Fidelity, GramsPerKwh, GridLocation, Sample, TrackerConfig, Watts};
 use carbontracker_providers::{ForecastReport, GridConfig, Pinned, ProbeConfig};
 use carbontracker_run::{
     ConsoleSink, LatestForecast, Layout, Outcome, Predictor, RunConfig, SourceSelection, Verbosity, Work, start,
@@ -119,7 +119,7 @@ fn config(world: &World, out: &Shared) -> RunConfig {
             },
             pinned: Pinned {
                 power: Some(Watts::new(10.0).unwrap()),
-                intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()),
+                intensity: Some(GramsPerKwh::new(100.0).unwrap()),
                 ..Pinned::default()
             },
             ..ProbeConfig::default()

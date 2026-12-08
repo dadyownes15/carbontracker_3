@@ -1,8 +1,10 @@
 //! Reading records back: [Report] over the lines runs wrote, and
 //! [read_report] over the files under a path.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use carbontracker_run::record::IntensityUnit;
 use carbontracker_run::{Report, read_report};
 use serde_json::{Value, json};
 
@@ -18,7 +20,14 @@ impl Lines {
             "command": command.split(' ').collect::<Vec<_>>(),
             "config": {"interval_s": 1.0, "pue": 1.0, "components": null, "location": null},
             "epochs": null,
-        })])
+        }), catalog(&["gCO2eq/kWh"])])
+    }
+
+    /// Replaces the catalog with one whose intensities are in `units`; none
+    /// for a run without an intensity.
+    fn intensities(mut self, units: &[&str]) -> Self {
+        self.0[1] = catalog(units);
+        self
     }
 
     fn span(mut self, id: u64, name: &str, parent: Option<u64>, kwh: f64, grams: Option<f64>) -> Self {
@@ -55,6 +64,23 @@ impl Lines {
     }
 }
 
+/// A catalog line: one power source, and one intensity per unit in `units`.
+fn catalog(units: &[&str]) -> Value {
+    let mut sources = vec![json!({"role": "power", "id": "3.0", "provider": "macmon", "device": "Apple M2 Pro",
+                                  "domain": "cpu", "scope": "device_total", "unit": "W", "fidelity": "measured"})];
+    for (slot, unit) in units.iter().enumerate() {
+        sources.push(json!({"role": "intensity", "id": format!("7.{slot}"), "provider": "electricity-maps",
+                            "unit": unit, "fidelity": "measured"}));
+    }
+    let pairs = if units.is_empty() { json!({}) } else { json!({"3.0": "7.0"}) };
+    json!({"at": "2026-10-25T10:00:00Z", "kind": "catalog", "sources": sources, "pairs": pairs})
+}
+
+/// `grams` of CO2eq, as a total holds them.
+fn co2eq(grams: f64) -> BTreeMap<IntensityUnit, f64> {
+    BTreeMap::from([(IntensityUnit::GramsCo2eq, grams)])
+}
+
 fn report(files: &[(&str, String)]) -> Report {
     let mut report = Report::default();
     for (name, text) in files {
@@ -80,7 +106,7 @@ fn the_v1_fixture_reads_as_one_complete_run() {
     let total = report.total();
     assert_eq!(total.runs, 1);
     assert!(close(total.energy_kwh, 0.0249));
-    assert_eq!(total.emissions_g, Some(3.2));
+    assert_eq!(total.emissions_g, co2eq(3.2));
     let spans = report.spans();
     assert_eq!(spans.len(), 1);
     assert_eq!((spans[0].path.as_str(), spans[0].count), ("epoch", 2));
@@ -98,7 +124,7 @@ fn the_total_sums_session_lines_and_leaves_incomplete_runs_out() {
     assert_eq!(total.runs, 2);
     assert!(close(total.duration_s, 5400.0));
     assert!(close(total.energy_kwh, 4.41));
-    assert_eq!(total.emissions_g, Some(712.0));
+    assert_eq!(total.emissions_g, co2eq(712.0));
     let incomplete: Vec<_> = report.incomplete().map(|run| run.file.as_str()).collect();
     assert_eq!(incomplete, ["crashed.ct"]);
 }
@@ -119,12 +145,12 @@ fn a_run_without_intensity_adds_energy_and_no_emissions() {
     let unknown = Lines::started("2026-10-26T10:00:00Z", "b").session(1.0, 1.1, None);
     let total = report(&[("a.ct", known.text()), ("b.ct", unknown.text())]).total();
     assert!(close(total.energy_kwh, 3.1));
-    assert_eq!(total.emissions_g, Some(300.0));
+    assert_eq!(total.emissions_g, co2eq(300.0));
     assert_eq!(total.without_emissions, 1);
 
     let only_unknown = Lines::started("2026-10-26T10:00:00Z", "b").session(1.0, 1.1, None);
     let total = report(&[("b.ct", only_unknown.text())]).total();
-    assert_eq!(total.emissions_g, None);
+    assert!(total.emissions_g.is_empty());
     assert_eq!(total.without_emissions, 1);
 }
 
@@ -146,7 +172,7 @@ fn a_line_that_does_not_decode_makes_the_file_unreadable() {
     let text = format!("{}not json\n", Lines::started("2026-10-25T10:00:00Z", "a").text());
     let report = report(&[("bad.ct", text)]);
     assert!(report.runs.is_empty());
-    assert!(report.unreadable[0].reason.contains("line 2"), "{}", report.unreadable[0].reason);
+    assert!(report.unreadable[0].reason.contains("line 3"), "{}", report.unreadable[0].reason);
 }
 
 /// AC/FE-24
@@ -176,7 +202,7 @@ fn an_unknown_kind_makes_the_file_unreadable_naming_the_line() {
         .session(1.0, 1.0, None);
     let report = report(&[("a.ct", lines.text())]);
     assert!(report.runs.is_empty());
-    assert!(report.unreadable[0].reason.starts_with("line 2: "), "{}", report.unreadable[0].reason);
+    assert!(report.unreadable[0].reason.starts_with("line 3: "), "{}", report.unreadable[0].reason);
 }
 
 /// AC/FE-25
@@ -238,9 +264,12 @@ fn the_runs_csv_has_one_row_per_run_at_full_precision() {
     let crashed = Lines::started("2026-10-26T10:00:00Z", "python train.py");
     let csv = runs_csv(&report(&[("a.ct", complete.text()), ("b.ct", crashed.text())]));
     let lines: Vec<_> = csv.lines().collect();
-    assert_eq!(lines[0], "file,started,frontend,project,name,command,ended,code,signal,duration_s,energy_kwh,emissions_g");
-    assert_eq!(lines[1], "a.ct,2026-10-25T10:00:00+00:00,cli,,,\"python train.py --tags a,b\",exited,0,,3600.5,0.123456789012,");
-    assert_eq!(lines[2], "b.ct,2026-10-26T10:00:00+00:00,cli,,,python train.py,,,,,,");
+    assert_eq!(
+        lines[0],
+        "file,started,frontend,project,name,command,ended,code,signal,duration_s,energy_kwh,emissions_g,emissions_unit"
+    );
+    assert_eq!(lines[1], "a.ct,2026-10-25T10:00:00+00:00,cli,,,\"python train.py --tags a,b\",exited,0,,3600.5,0.123456789012,,");
+    assert_eq!(lines[2], "b.ct,2026-10-26T10:00:00+00:00,cli,,,python train.py,,,,,,,");
     assert_eq!(lines.len(), 3, "no total row");
 }
 
@@ -254,7 +283,8 @@ fn the_spans_csv_has_one_row_per_path() {
     let csv = spans_csv(&report(&[("a.ct", run.text())]));
     assert_eq!(
         csv,
-        "path,count,energy_kwh,mean_kwh,min_kwh,max_kwh,emissions_g,without_emissions\nepoch,2,1,0.5,0.25,0.75,2,1\n"
+        "path,count,energy_kwh,mean_kwh,min_kwh,max_kwh,emissions_g,emissions_unit,without_emissions\n\
+         epoch,2,1,0.5,0.25,0.75,2,gCO2eq,1\n"
     );
 }
 
@@ -289,4 +319,96 @@ fn the_table_says_its_times_are_utc() {
     let table = runs(&report(&[("a.ct", run.text())]));
     assert!(table.starts_with("Started (UTC)"), "{table}");
     assert!(table.contains("2026-10-25 10:00"), "{table}");
+}
+
+/// AC/REC-22, AC/REC-34: a run's grams are in its intensity's unit, and
+/// grams in different units are never added.
+#[test]
+fn emissions_in_different_units_are_summed_apart_and_energy_together() {
+    let co2 = Lines::started("2026-10-25T10:00:00Z", "a").intensities(&["gCO2/kWh"]).session(1.0, 2.0, Some(300.0));
+    let co2eq_run = Lines::started("2026-10-26T10:00:00Z", "b").session(1.0, 1.0, Some(100.0));
+    let unstated = Lines::started("2026-10-27T10:00:00Z", "c").intensities(&["g/kWh"]).session(1.0, 0.5, Some(50.0));
+    let report = report(&[("a.ct", co2.text()), ("b.ct", co2eq_run.text()), ("c.ct", unstated.text())]);
+    let units: Vec<_> = report.runs.iter().map(|run| run.unit).collect();
+    assert_eq!(units, [Some(IntensityUnit::GramsCo2), Some(IntensityUnit::GramsCo2eq), Some(IntensityUnit::Unstated)]);
+
+    let total = report.total();
+    assert!(close(total.energy_kwh, 3.5), "energy is one quantity");
+    assert_eq!(
+        total.emissions_g,
+        BTreeMap::from([
+            (IntensityUnit::GramsCo2, 300.0),
+            (IntensityUnit::GramsCo2eq, 100.0),
+            (IntensityUnit::Unstated, 50.0)
+        ])
+    );
+}
+
+/// AC/REC-34: the same path billed in two units is two groups.
+#[test]
+fn spans_are_grouped_per_unit() {
+    let co2 = Lines::started("2026-10-25T10:00:00Z", "a").intensities(&["gCO2/kWh"]).span(1, "epoch", None, 0.5, Some(5.0));
+    let co2eq_run = Lines::started("2026-10-26T10:00:00Z", "b").span(1, "epoch", None, 0.25, Some(2.0));
+    let report = report(&[("a.ct", co2.text()), ("b.ct", co2eq_run.text())]);
+    let groups: Vec<_> =
+        report.spans().iter().map(|group| (group.path.as_str(), group.unit, group.count, group.emissions_g)).collect();
+    assert_eq!(
+        groups,
+        [("epoch", Some(IntensityUnit::GramsCo2), 1, Some(5.0)), ("epoch", Some(IntensityUnit::GramsCo2eq), 1, Some(2.0))]
+    );
+}
+
+/// AC/REC-34: a record whose intensities count different things can't be
+/// summed, so it is unreadable, and so is one with emissions and no intensity.
+#[test]
+fn a_record_that_mixes_units_or_has_no_intensity_for_its_emissions_is_unreadable() {
+    let mixed = Lines::started("2026-10-25T10:00:00Z", "a")
+        .intensities(&["gCO2/kWh", "gCO2eq/kWh"])
+        .session(1.0, 1.0, Some(10.0));
+    let unbilled = Lines::started("2026-10-26T10:00:00Z", "b").intensities(&[]).session(1.0, 1.0, Some(10.0));
+    let read = report(&[("mixed.ct", mixed.text()), ("unbilled.ct", unbilled.text())]);
+    assert!(read.runs.is_empty());
+    let reasons: Vec<_> = read.unreadable.iter().map(|file| (file.file.as_str(), file.reason.as_str())).collect();
+    assert_eq!(
+        reasons,
+        [
+            ("mixed.ct", "its intensities count different things (gCO2/kWh, gCO2eq/kWh), which can't be added"),
+            ("unbilled.ct", "it has emissions but no intensity to say what they count"),
+        ]
+    );
+
+    let no_emissions = Lines::started("2026-10-27T10:00:00Z", "c").intensities(&[]).session(1.0, 1.0, None);
+    let read = report(&[("c.ct", no_emissions.text())]);
+    assert!(read.unreadable.is_empty(), "{:?}", read.unreadable);
+    assert_eq!(read.runs[0].unit, None);
+}
+
+/// AC/FE-26, AC/REC-34: the table names a unit every run shares, and each
+/// figure's own when they differ; the CSV writes each row's unit.
+#[test]
+fn the_tables_and_csv_name_each_unit() {
+    use carbontracker_run::presentation::report::{citation, runs, runs_csv};
+    let co2eq_run = Lines::started("2026-10-25T10:00:00Z", "a").exited(0).session(1.0, 1.0, Some(612.0));
+    let shared = report(&[("a.ct", co2eq_run.text())]);
+    let table = runs(&shared);
+    assert!(table.lines().next().unwrap().contains("CO2eq"), "{table}");
+    assert!(table.contains("612 g "), "{table}");
+
+    let co2 = Lines::started("2026-10-26T10:00:00Z", "b").intensities(&["gCO2/kWh"]).exited(0).session(1.0, 1.0, Some(40.0));
+    let mixed = report(&[("a.ct", co2eq_run.text()), ("b.ct", co2.text())]);
+    let table = runs(&mixed);
+    assert!(table.lines().next().unwrap().contains("Emissions"), "{table}");
+    assert!(table.contains("612 gCO2eq"), "{table}");
+    assert!(table.contains("40.0 gCO2 "), "{table}");
+    assert!(table.contains("40.0 gCO2, 612 gCO2eq"), "the total, one per unit: {table}");
+
+    let units: Vec<_> = runs_csv(&mixed).lines().skip(1).map(|line| line.rsplit(',').next().unwrap().to_owned()).collect();
+    assert_eq!(units, ["gCO2eq", "gCO2"]);
+
+    assert_eq!(
+        citation(&mixed.total()),
+        "The training of models in this work is estimated to use 2.00 kWh of electricity contributing to \
+         0.0400 kg of CO2 and 0.612 kg of CO2eq. This is equivalent to 5.73 km travelled by car. \
+         Measured by carbontracker (https://github.com/saintslab/carbontracker)."
+    );
 }

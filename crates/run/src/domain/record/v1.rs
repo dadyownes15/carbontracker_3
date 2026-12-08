@@ -169,27 +169,58 @@ pub struct Catalog {
     pub pairs: BTreeMap<String, String>,
 }
 
+/// A catalog source, tagged by `role`: each role has only its own fields, so
+/// an intensity can't be written in watts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Source {
-    /// The source id used by other lines, e.g. `"3.0"`.
-    pub id: String,
-    pub role: Role,
-    /// The probe candidate serving it, e.g. `nvml-energy`.
-    pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub domain: Option<Domain>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<Scope>,
-    /// The grid an intensity source measures; absent for power, and for an
-    /// intensity whose provider doesn't know its grid.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location: Option<Grid>,
-    /// The unit of the readout samples.
-    pub unit: Unit,
-    pub fidelity: Fidelity,
+#[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    Power {
+        /// The source id used by other lines, e.g. `"3.0"`.
+        id: String,
+        /// The probe candidate serving it, e.g. `nvml-energy`.
+        provider: String,
+        device: String,
+        domain: Domain,
+        scope: Scope,
+        /// The unit of the readout samples.
+        unit: PowerUnit,
+        fidelity: Fidelity,
+    },
+    Intensity {
+        /// The source id used by other lines, e.g. `"7.0"`.
+        id: String,
+        /// The probe candidate serving it, e.g. `electricity-maps`.
+        provider: String,
+        /// The grid it measures; absent when its provider doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<Grid>,
+        /// What its grams count: the unit of its samples, and of the
+        /// emissions billed at it.
+        unit: IntensityUnit,
+        fidelity: Fidelity,
+    },
+}
+
+impl Source {
+    /// The source id used by other lines.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Power { id, .. } | Self::Intensity { id, .. } => id,
+        }
+    }
+
+    /// The probe candidate serving it.
+    pub fn provider(&self) -> &str {
+        match self {
+            Self::Power { provider, .. } | Self::Intensity { provider, .. } => provider,
+        }
+    }
+
+    pub fn fidelity(&self) -> Fidelity {
+        match self {
+            Self::Power { fidelity, .. } | Self::Intensity { fidelity, .. } => *fidelity,
+        }
+    }
 }
 
 /// One readout: each source it read, by id, under what became of it.
@@ -277,7 +308,8 @@ pub struct SpanSettled {
     pub name: String,
     pub duration_s: f64,
     pub energy_kwh: f64,
-    /// `None` where energy was drawn with no intensity to bill it against.
+    /// In the unit of the catalog's intensity. `None` where energy was drawn
+    /// with no intensity to bill it against.
     pub emissions_g: Option<f64>,
     /// Excluding what child spans used.
     pub exclusive_energy_kwh: f64,
@@ -434,14 +466,6 @@ pub enum Verdict {
     NotWanted,
 }
 
-/// Whether a source measures power or grid intensity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Power,
-    Intensity,
-}
-
 /// A power domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -463,18 +487,41 @@ pub enum Scope {
     Container,
 }
 
-/// The unit of a source's readout samples.
+/// The unit of a power source's readout samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Unit {
+pub enum PowerUnit {
     /// Power at one moment.
     #[serde(rename = "W")]
     Watts,
     /// A running total of energy.
     #[serde(rename = "J")]
     Joules,
-    /// Grid intensity.
+}
+
+/// What an intensity's grams count. Emissions in different units are never
+/// added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum IntensityUnit {
+    /// Grams of CO2 alone.
+    #[serde(rename = "gCO2/kWh")]
+    GramsCo2,
+    /// Grams of CO2 equivalent.
+    #[serde(rename = "gCO2eq/kWh")]
+    GramsCo2eq,
+    /// A stated figure that didn't say what it counts.
     #[serde(rename = "g/kWh")]
-    GramsPerKwh,
+    Unstated,
+}
+
+impl IntensityUnit {
+    /// Its name in a record, e.g. `gCO2eq/kWh`.
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::GramsCo2 => "gCO2/kWh",
+            Self::GramsCo2eq => "gCO2eq/kWh",
+            Self::Unstated => "g/kWh",
+        }
+    }
 }
 
 /// How close a number is to the thing it describes.
@@ -568,11 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn every_role() {
-        round_trip(&every!(Role: Power => "power", Intensity => "intensity"));
-    }
-
-    #[test]
     fn every_domain() {
         round_trip(&every!(Domain: Cpu => "cpu", Gpu => "gpu", Ram => "ram", Ane => "ane", System => "system"));
     }
@@ -584,8 +626,37 @@ mod tests {
     }
 
     #[test]
-    fn every_unit() {
-        round_trip(&every!(Unit: Watts => "W", Joules => "J", GramsPerKwh => "g/kWh"));
+    fn every_power_unit() {
+        round_trip(&every!(PowerUnit: Watts => "W", Joules => "J"));
+    }
+
+    /// AC/REC-28, AC/REC-33
+    #[test]
+    fn every_intensity_unit() {
+        round_trip(&every!(IntensityUnit:
+            GramsCo2 => "gCO2/kWh", GramsCo2eq => "gCO2eq/kWh", Unstated => "g/kWh"));
+        for (unit, name) in [(IntensityUnit::GramsCo2, "gCO2/kWh"), (IntensityUnit::GramsCo2eq, "gCO2eq/kWh"), (IntensityUnit::Unstated, "g/kWh")] {
+            assert_eq!(unit.symbol(), name);
+        }
+    }
+
+    /// Each role has only its own fields: an intensity can't be written in
+    /// watts, nor a power source with a grid. AC/REC-33
+    #[test]
+    fn a_source_has_only_its_roles_fields() {
+        let intensity = r#"{"role":"intensity","id":"7.0","provider":"energinet","unit":"gCO2/kWh","fidelity":"measured"}"#;
+        assert!(matches!(
+            serde_json::from_str::<Source>(intensity).unwrap(),
+            Source::Intensity { unit: IntensityUnit::GramsCo2, location: None, .. }
+        ));
+        for refused in [
+            r#"{"role":"intensity","id":"7.0","provider":"energinet","unit":"W","fidelity":"measured"}"#,
+            r#"{"role":"power","id":"3.0","provider":"macmon","device":"M2","domain":"cpu","scope":"device_total","unit":"gCO2/kWh","fidelity":"measured"}"#,
+            r#"{"role":"power","id":"3.0","provider":"macmon","device":"M2","domain":"cpu","scope":"device_total","unit":"W","fidelity":"measured","location":{"zone":"DK"}}"#,
+            r#"{"role":"grid","id":"7.0","provider":"energinet","unit":"g/kWh","fidelity":"measured"}"#,
+        ] {
+            assert!(serde_json::from_str::<Source>(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

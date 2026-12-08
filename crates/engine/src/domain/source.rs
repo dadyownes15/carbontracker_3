@@ -74,6 +74,8 @@ pub enum SourceDescription {
         /// such as a stated figure with no stated location. Never a stand-in.
         location: Option<GridLocation>,
         fidelity: Fidelity,
+        /// What its grams count, as its publisher states it.
+        unit: IntensityUnit,
     },
 }
 
@@ -128,6 +130,21 @@ pub fn independent_sources<Id: Copy>(sources: &HashMap<Id, SourceDescription>) -
         .filter(|(_, candidate)| !sources.values().any(|other| other.subsumes(candidate)))
         .map(|(&id, _)| id)
         .collect()
+}
+
+/// What an intensity's grams count. Figures in different units are never added.
+///
+/// Exhaustive on purpose: a new unit must fail to compile wherever units are
+/// written, summed or printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub enum IntensityUnit {
+    /// Grams of CO2 alone: direct emissions from burning fuel.
+    GramsCo2,
+    /// Grams of CO2 equivalent: CO2 and the other greenhouse gases, weighted.
+    GramsCo2eq,
+    /// A stated figure that didn't say what it counts.
+    Unstated,
 }
 
 /// How close a number is to the thing it describes. Ordered best first.
@@ -557,6 +574,7 @@ mod tests {
         SourceDescription::Intensity {
             location: None,
             fidelity: Fidelity::Stated,
+            unit: IntensityUnit::Unstated,
         }
     }
 

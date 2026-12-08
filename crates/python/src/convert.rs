@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use carbontracker::{ReportWarning, SessionReport, SpanReport, SourceDescription, SourceId, SourceKind, Timestamp, Usage};
+use carbontracker::{ReportWarning, SampleKind, SessionReport, SpanReport, SourceDescription, SourceId, SourceKind, Timestamp, Usage};
 use carbontracker_run::prediction::Prediction;
 use carbontracker_run::presentation;
 use pyo3::prelude::*;
@@ -30,6 +30,12 @@ pub fn source<'py>(py: Python<'py>, id: SourceId, description: &SourceDescriptio
     dict.set_item("kind", kind)?;
     dict.set_item("label", presentation::source(description))?;
     dict.set_item("fidelity", description.fidelity().to_string())?;
+    let unit = match description {
+        SourceDescription::Power { sample_kind: SampleKind::Total, .. } => "J",
+        SourceDescription::Power { .. } => "W",
+        SourceDescription::Intensity { unit, .. } => presentation::unit::per_kwh(*unit),
+    };
+    dict.set_item("unit", unit)?;
     let domain = match description {
         SourceDescription::Power { domain, .. } => Some(domain.to_string()),
         SourceDescription::Intensity { .. } => None,

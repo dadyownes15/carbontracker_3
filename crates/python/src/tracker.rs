@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use carbontracker::{
-    GramsCo2ePerKwh, GridLocation, PowerUsageEffectiveness, SourceDescription, SourceId, SourceKind, Timestamp,
+    GramsPerKwh, GridLocation, PowerUsageEffectiveness, SourceDescription, SourceId, SourceKind, Timestamp,
     TrackerConfig, Watts,
 };
 use carbontracker_providers::{
@@ -124,7 +124,7 @@ impl Tracker {
                 cpu_power: watts("cpu_power", cpu_power)?,
                 gpu_power: watts("gpu_power", gpu_power)?,
                 intensity: intensity
-                    .map(|value| GramsCo2ePerKwh::new(value).map_err(|error| invalid(format!("intensity: {error}"))))
+                    .map(|value| GramsPerKwh::new(value).map_err(|error| invalid(format!("intensity: {error}"))))
                     .transpose()?,
             },
             // This process and its children, as they are now.

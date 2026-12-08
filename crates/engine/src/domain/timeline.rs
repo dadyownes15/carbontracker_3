@@ -424,6 +424,7 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IntensityUnit;
     use crate::domain::{Fidelity, GridLocation, PowerDomain, PowerScope, SampleKind};
 
     /// `secs` seconds after the epoch.
@@ -456,7 +457,7 @@ mod tests {
             (cpu(), power(PowerDomain::Cpu)),
             (gpu(), power(PowerDomain::Gpu)),
             (ram(), power(PowerDomain::Ram)),
-            (dk1(), SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated }),
+            (dk1(), SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated }),
         ])
     }
 

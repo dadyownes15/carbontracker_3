@@ -78,9 +78,13 @@ fn the_exit_code_is_the_commands_and_the_closing_block_follows() {
     let run = pinned(dir.path()).args(["sh", "-c", "exit 3"]).assert().code(3);
     let stderr = stderr(&run);
     let closing = stderr.find("sh -c exit 3 summary:\n").expect("the closing block");
-    for row in ["Time:", "Energy:", "kWh", "Intensity:", "gCO2eq/kWh", "CO2eq:", "km travelled by car", "Logs:       ./logs/run-"] {
+    // AC/FE-4: a stated intensity says nothing of what its grams count, so
+    // they are plain grams, with no CO2eq equivalents.
+    for row in ["Time:", "Energy:", "kWh", "Intensity:", "100 g/kWh", "Emissions:", "Logs:       ./logs/run-"] {
         assert!(stderr[closing..].contains(row), "{row} missing: {stderr}");
     }
+    assert!(!stderr.contains("CO2"), "{stderr}");
+    assert!(!stderr.contains("km travelled by car"), "{stderr}");
 }
 
 /// AC/FE-29
@@ -344,7 +348,8 @@ fn check_shows_how_each_value_is_obtained_and_where_the_key_came_from() {
     assert!(stdout.starts_with("Emitting "), "what the view shows, after one reading: {stdout}");
     for (label, parts) in [
         ("power", ["10.0 W", "stated"]),
-        ("intensity", ["100 gCO2eq/kWh", "stated"]),
+        // AC/FE-4
+        ("intensity", ["100 g/kWh", "stated"]),
         ("forecast", ["24 h ahead", "stated"]),
         ("key", ["…a1b2", "electricity_maps, from CARBONTRACKER_EM_KEY"]),
     ] {
