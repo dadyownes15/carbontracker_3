@@ -95,7 +95,7 @@ impl Resolution {
         // The forecast chain always ends in a projection.
         let forecaster = self.forecaster.unwrap_or_else(|| {
             let day = std::time::Duration::from_secs(24 * 60 * 60);
-            flat(WORLD_AVERAGE_G_CO2_PER_KWH, GridLocation::Global, day, Fidelity::Assumed, "projection")
+            flat(WORLD_AVERAGE_G_CO2_PER_KWH, Some(GridLocation::Global), day, Fidelity::Assumed, "projection")
         });
         (sources, forecaster)
     }

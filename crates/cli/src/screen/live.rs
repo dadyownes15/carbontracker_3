@@ -294,7 +294,7 @@ impl Live {
 
     fn location_line(&self) -> KindLine {
         let place = self.intensity_source().and_then(|source| match &source.description {
-            SourceDescription::Intensity { location, .. } => Some(presentation::grid(location)),
+            SourceDescription::Intensity { location, .. } => Some(presentation::intensity_grid(location.as_ref())),
             SourceDescription::Power { .. } => None,
         });
         // The serving candidate behind no source is the location's.
@@ -331,7 +331,7 @@ impl Live {
             None => "…".to_owned(),
         };
         let SourceDescription::Intensity { location, fidelity } = &source.description else { return Self::none("intensity") };
-        let by = presentation::provided(presentation::intensity_what(location, *fidelity), Some(source.served_by));
+        let by = presentation::provided(presentation::intensity_what(location.as_ref(), *fidelity), Some(source.served_by));
         KindLine { label: "intensity", value, how: Some(How::of(*fidelity)), by, failure }
     }
 
@@ -470,7 +470,7 @@ pub(crate) mod tests {
         Source {
             id: id(provider),
             description: SourceDescription::Intensity {
-                location: GridLocation::Zone { zone_id: "DK-DK2".into() },
+                location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
                 fidelity,
             },
             served_by: by,
@@ -479,7 +479,7 @@ pub(crate) mod tests {
 
     pub(crate) fn forecast() -> ForecastSource {
         ForecastSource {
-            location: GridLocation::Zone { zone_id: "DK-DK2".into() },
+            location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
             horizon: Duration::from_secs(24 * 3600),
             fidelity: Fidelity::Modelled,
             served_by: "projection",

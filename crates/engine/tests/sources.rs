@@ -25,7 +25,7 @@ fn power() -> SourceDescription {
 }
 
 fn grid() -> SourceDescription {
-    SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated }
+    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated }
 }
 
 /// AC/ENG-36

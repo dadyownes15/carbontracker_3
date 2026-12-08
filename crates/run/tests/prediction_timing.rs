@@ -85,7 +85,7 @@ fn world() -> impl Strategy<Value = World> {
 fn forecast() -> ForecastReport {
     let now = chrono::Utc::now();
     ForecastReport {
-        location: GridLocation::Global,
+        location: Some(GridLocation::Global),
         horizon: Duration::from_secs(24 * 3600),
         fidelity: Fidelity::Stated,
         curve: vec![

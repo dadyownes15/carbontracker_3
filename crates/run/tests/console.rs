@@ -55,7 +55,7 @@ fn started_on(location: Option<record::Location>) -> Item {
     );
     catalog.sources.insert(
         SourceId::new(ProviderId(2), 0),
-        SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Assumed },
+        SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed },
     );
     Item::Started(Arc::new(Started {
         header: record::Header {
@@ -83,7 +83,7 @@ fn started_forecasting(epochs: Option<record::Epochs>) -> Item {
     let mut started = Started::clone(&started);
     started.header.epochs = epochs;
     started.forecast = Some(ForecastSource {
-        location: GridLocation::Global,
+        location: Some(GridLocation::Global),
         horizon: Duration::from_secs(24 * 3600),
         fidelity: Fidelity::Assumed,
         served_by: "projection",

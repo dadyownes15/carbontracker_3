@@ -207,7 +207,7 @@ pub(crate) async fn probe_energinet(
     let source = SourceId::new(id, 0);
     let provider = Energinet { base_url: base_url.to_owned(), area, source, primed: Some(current), last: None };
     let description =
-        SourceDescription::Intensity { location: GridLocation::Zone { zone_id: area.zone() }, fidelity: Fidelity::Measured };
+        SourceDescription::Intensity { location: Some(GridLocation::Zone { zone_id: area.zone() }), fidelity: Fidelity::Measured };
     Ok((Outcome::single(source, description, provider), g_per_kwh))
 }
 

@@ -40,7 +40,7 @@ impl fmt::Display for Verdict {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Coverage {
     Power { device_name: String, domain: PowerDomain, scope: PowerScope },
-    Intensity { location: GridLocation },
+    Intensity { location: Option<GridLocation> },
 }
 
 impl Coverage {

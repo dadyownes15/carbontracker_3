@@ -68,7 +68,7 @@ fn pinned_sources() -> Sources {
         1,
         G_CO2_PER_KWH,
         SourceDescription::Intensity {
-            location: GridLocation::Global,
+            location: Some(GridLocation::Global),
             fidelity: Fidelity::Stated,
         },
     );

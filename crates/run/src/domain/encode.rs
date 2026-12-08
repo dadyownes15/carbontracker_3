@@ -235,7 +235,7 @@ fn source(id: SourceId, description: &SourceDescription) -> record::Source {
             device: None,
             domain: None,
             scope: None,
-            location: Some(grid(location)),
+            location: location.as_ref().map(grid),
             unit: record::Unit::GramsPerKwh,
             fidelity: fidelity(*how),
         },

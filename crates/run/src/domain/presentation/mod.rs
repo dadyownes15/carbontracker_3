@@ -131,6 +131,12 @@ pub fn grid(location: &GridLocation) -> String {
     location.to_string()
 }
 
+/// A display label for an intensity's grid. A grid its provider doesn't know
+/// reads as the world average does, as it did before the two were told apart.
+pub fn intensity_grid(location: Option<&GridLocation>) -> String {
+    grid(location.unwrap_or(&GridLocation::Global))
+}
+
 /// A display label for a recorded location, e.g. `zone DK-DK2` or
 /// `DK (55.68, 12.57)`.
 pub fn location(location: &crate::domain::record::Location) -> String {
@@ -173,7 +179,7 @@ pub fn source(description: &SourceDescription) -> String {
             domain: power,
             ..
         } => format!("{device_name} ({})", domain(*power)),
-        SourceDescription::Intensity { location, .. } => format!("grid {}", grid(location)),
+        SourceDescription::Intensity { location, .. } => format!("grid {}", intensity_grid(location.as_ref())),
     }
 }
 
@@ -190,7 +196,7 @@ pub fn caveat(description: &SourceDescription) -> Option<String> {
         SourceDescription::Intensity { location, .. } => {
             format!(
                 "the grid intensity for {} is {fidelity}, not live",
-                grid(location)
+                intensity_grid(location.as_ref())
             )
         }
     })
@@ -255,9 +261,9 @@ mod tests {
                 .contains("Intel Xeon")
         );
         let country = SourceDescription::Intensity {
-            location: GridLocation::Country {
+            location: Some(GridLocation::Country {
                 country_code: "DK".to_owned(),
-            },
+            }),
             fidelity: Fidelity::Modelled,
         };
         assert_eq!(

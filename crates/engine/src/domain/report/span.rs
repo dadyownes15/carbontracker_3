@@ -267,7 +267,7 @@ mod tests {
         for id in [dk1(), se3()] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: Fidelity::Measured },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Measured },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1()), (gpu(), se3())]);
@@ -408,7 +408,7 @@ mod tests {
         for id in [dk1, se3] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: Fidelity::Stated },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1), (gpu(), se3)]);
@@ -494,7 +494,7 @@ mod tests {
         let with = |cpu_fidelity, grid_fidelity| SourceCatalog {
             descriptions: HashMap::from([
                 (cpu(), power(PowerDomain::Cpu, cpu_fidelity)),
-                (dk1(), SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: grid_fidelity }),
+                (dk1(), SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: grid_fidelity }),
             ]),
             pairs: HashMap::from([(cpu(), dk1())]),
         };

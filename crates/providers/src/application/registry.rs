@@ -169,7 +169,9 @@ impl Net {
 /// and who published it.
 struct Grid {
     g_per_kwh: f64,
-    location: GridLocation,
+    /// `None` when the intensity's provider doesn't know it: a stated figure
+    /// with no stated location.
+    location: Option<GridLocation>,
     publisher: Publisher,
 }
 
@@ -184,10 +186,11 @@ enum Publisher {
     Nobody,
 }
 
-/// The grid an outcome's first source describes, if it is a grid source.
+/// The grid an outcome's first grid source describes; `None` when it has
+/// none, or its provider doesn't know the grid.
 fn grid_of(outcome: &Outcome) -> Option<&GridLocation> {
     outcome.descriptions.iter().find_map(|(_, description)| match description {
-        SourceDescription::Intensity { location, .. } => Some(location),
+        SourceDescription::Intensity { location, .. } => location.as_ref(),
         SourceDescription::Power { .. } => None,
     })
 }
@@ -288,11 +291,12 @@ async fn probe_intensity(
     location: Option<&Location>,
     net: &Net,
 ) -> Grid {
+    // A stated figure knows the grid only if it was stated too.
     if let Some(fixed) = config.pinned.intensity.map(|intensity| intensity.get()) {
-        let stated = config.grid.location.clone().unwrap_or(GridLocation::Global);
+        let stated = config.grid.location.clone();
         chain.probing("static");
-        let pinned = constant_intensity(STATIC_INTENSITY, fixed, stated.clone(), Fidelity::Stated);
-        chain.take(STATIC_INTENSITY, "static", Ok(pinned));
+        let description = SourceDescription::Intensity { location: stated.clone(), fidelity: Fidelity::Stated };
+        chain.take(STATIC_INTENSITY, "static", Ok(constant_intensity(STATIC_INTENSITY, fixed, description)));
         return Grid { g_per_kwh: fixed, location: stated, publisher: Publisher::Nobody };
     }
 
@@ -327,18 +331,14 @@ async fn probe_intensity(
         chain.record("global-average", Verdict::Covered);
     } else {
         chain.probing("global-average");
-        let floor = constant_intensity(
-            GLOBAL_AVERAGE,
-            WORLD_AVERAGE_G_CO2_PER_KWH,
-            GridLocation::Global,
-            Fidelity::Assumed,
-        );
+        let world = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed };
+        let floor = constant_intensity(GLOBAL_AVERAGE, WORLD_AVERAGE_G_CO2_PER_KWH, world);
         chain.take(GLOBAL_AVERAGE, "global-average", Ok(floor));
     }
 
     resolved.unwrap_or(Grid {
         g_per_kwh: WORLD_AVERAGE_G_CO2_PER_KWH,
-        location: GridLocation::Global,
+        location: Some(GridLocation::Global),
         publisher: Publisher::Nobody,
     })
 }
@@ -362,7 +362,7 @@ async fn next(
 
 fn resolved_grid(probed: Option<&(Outcome, f64)>, publisher: Publisher) -> Option<Grid> {
     let (outcome, g_per_kwh) = probed?;
-    Some(Grid { g_per_kwh: *g_per_kwh, location: grid_of(outcome)?.clone(), publisher })
+    Some(Grid { g_per_kwh: *g_per_kwh, location: Some(grid_of(outcome)?.clone()), publisher })
 }
 
 /// A published forecast, whoever published it: the grid it is for, the curve
@@ -431,17 +431,15 @@ async fn probe_forecast(
         }
     };
     // Never told about one grid and billed against another.
-    let published = published.and_then(|published| {
-        if published.location == grid.location {
-            Ok(published)
-        } else {
-            Err(format!("the forecast is for {}, but the run is billed against {}", published.location, grid.location))
-        }
+    let published = published.and_then(|published| match &grid.location {
+        Some(billed) if *billed == published.location => Ok(published),
+        Some(billed) => Err(format!("the forecast is for {}, but the run is billed against {billed}", published.location)),
+        None => Err(format!("the forecast is for {}, but the run's grid is not known", published.location)),
     });
     match published {
         Ok(published) => {
             let forecaster =
-                Forecaster::new(grid.location.clone(), Fidelity::Measured, published.horizon, name, published.fetch)
+                Forecaster::new(Some(published.location), Fidelity::Measured, published.horizon, name, published.fetch)
                     .primed(published.curve);
             let forecaster = serve(chain, forecaster);
             chain.record("projection", Verdict::Covered);
@@ -452,7 +450,7 @@ async fn probe_forecast(
 
     chain.probing("projection");
     // The global average held flat is a guess, not a projection of anything measured.
-    let fidelity = if grid.location == GridLocation::Global && grid.g_per_kwh == WORLD_AVERAGE_G_CO2_PER_KWH {
+    let fidelity = if grid.location == Some(GridLocation::Global) && grid.g_per_kwh == WORLD_AVERAGE_G_CO2_PER_KWH {
         Fidelity::Assumed
     } else {
         Fidelity::Modelled
@@ -463,7 +461,8 @@ async fn probe_forecast(
 /// Record `forecaster` as serving under its candidate's name.
 fn serve(chain: &mut Chain<'_>, forecaster: Forecaster) -> Forecaster {
     let hours = forecaster.horizon().as_secs_f64() / 3600.0;
-    let label = format!("{} forecast for {}, {hours} h", forecaster.fidelity(), forecaster.location());
+    let grid = forecaster.location().unwrap_or(&GridLocation::Global);
+    let label = format!("{} forecast for {grid}, {hours} h", forecaster.fidelity());
     chain.record(forecaster.served_by(), Verdict::Serving(vec![label]));
     forecaster
 }
@@ -472,7 +471,7 @@ fn serve(chain: &mut Chain<'_>, forecaster: Forecaster) -> Forecaster {
 /// `horizon` ahead, so the curve covers the interval.
 pub(crate) fn flat(
     g_per_kwh: f64,
-    location: GridLocation,
+    location: Option<GridLocation>,
     horizon: Duration,
     fidelity: Fidelity,
     served_by: &'static str,

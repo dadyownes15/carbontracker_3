@@ -58,7 +58,7 @@ fn power() -> SourceDescription {
 }
 
 fn grid() -> SourceDescription {
-    SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated }
+    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated }
 }
 
 /// What a test sets up: each provider's cooldown and policy, how many power

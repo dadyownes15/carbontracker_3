@@ -456,7 +456,7 @@ mod tests {
             (cpu(), power(PowerDomain::Cpu)),
             (gpu(), power(PowerDomain::Gpu)),
             (ram(), power(PowerDomain::Ram)),
-            (dk1(), SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated }),
+            (dk1(), SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated }),
         ])
     }
 

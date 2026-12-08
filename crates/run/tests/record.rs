@@ -96,16 +96,16 @@ fn catalog() -> CatalogReport {
     catalog.sources.insert(gpu(), power("NVIDIA A100", PowerDomain::Gpu));
     catalog.sources.insert(ram(), power("Apple M2 Pro", PowerDomain::Ram));
     let dk2 = SourceDescription::Intensity {
-        location: GridLocation::Zone {
+        location: Some(GridLocation::Zone {
             zone_id: "DK-DK2".to_owned(),
-        },
+        }),
         fidelity: Fidelity::Measured,
     };
     catalog.sources.insert(grid(), dk2);
     let se3 = SourceDescription::Intensity {
-        location: GridLocation::Zone {
+        location: Some(GridLocation::Zone {
             zone_id: "SE-SE3".to_owned(),
-        },
+        }),
         fidelity: Fidelity::Measured,
     };
     catalog.sources.insert(north(), se3);

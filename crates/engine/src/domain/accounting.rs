@@ -167,7 +167,7 @@ mod segment_tests {
             sample_kind,
             fidelity: Fidelity::Stated,
         };
-        let grid = SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated };
+        let grid = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated };
         SourceCatalog {
             descriptions: HashMap::from([
                 (cpu(), power(PowerDomain::Cpu, SampleKind::Instant)),

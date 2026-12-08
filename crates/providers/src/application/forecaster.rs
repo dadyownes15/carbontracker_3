@@ -17,8 +17,9 @@ const REUSE_FOR: Duration = Duration::from_secs(60);
 /// The grid's intensity forecast as it stood when fetched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForecastReport {
-    /// The grid forecast, always the one the run is billed against.
-    pub location: GridLocation,
+    /// The grid forecast, always the one the run is billed against; `None`
+    /// when that grid isn't known, as for a stated figure with no location.
+    pub location: Option<GridLocation>,
     pub fidelity: Fidelity,
     /// How far ahead the curve reaches, which can be shorter than asked for.
     pub horizon: Duration,
@@ -39,7 +40,7 @@ pub struct Forecaster {
 }
 
 struct Inner {
-    location: GridLocation,
+    location: Option<GridLocation>,
     fidelity: Fidelity,
     horizon: Duration,
     served_by: &'static str,
@@ -62,7 +63,7 @@ enum State {
 
 impl Forecaster {
     pub(crate) fn new(
-        location: GridLocation,
+        location: Option<GridLocation>,
         fidelity: Fidelity,
         horizon: Duration,
         served_by: &'static str,
@@ -95,9 +96,10 @@ impl Forecaster {
         Self { inner: Arc::new(Inner { timeout, reuse_for, ..inner }) }
     }
 
-    /// The grid forecast, always the one the run is billed against.
-    pub fn location(&self) -> &GridLocation {
-        &self.inner.location
+    /// The grid forecast, always the one the run is billed against; `None`
+    /// when that grid isn't known, as for a stated figure with no location.
+    pub fn location(&self) -> Option<&GridLocation> {
+        self.inner.location.as_ref()
     }
 
     /// `Measured` for a published forecast, `Modelled` for a projection,
@@ -227,7 +229,7 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             Some(curve(value))
         });
-        (Forecaster::new(GridLocation::Global, Fidelity::Modelled, Duration::from_secs(3600), "test", fetch), calls)
+        (Forecaster::new(Some(GridLocation::Global), Fidelity::Modelled, Duration::from_secs(3600), "test", fetch), calls)
     }
 
     /// Ask, and wait for the answer.
@@ -249,7 +251,7 @@ mod tests {
             Some(curve(300.0))
         });
         let forecaster =
-            Forecaster::new(GridLocation::Global, Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
+            Forecaster::new(Some(GridLocation::Global), Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
 
         let (reply, answer) = mpsc::channel();
         forecaster.ask(move |report| {
@@ -260,7 +262,7 @@ mod tests {
         release.send(()).unwrap();
         let report = answer.recv_timeout(WAIT).unwrap().expect("fetched");
         assert_eq!(report.curve[0].value(), 300.0);
-        assert_eq!((report.location, report.fidelity), (GridLocation::Global, Fidelity::Measured));
+        assert_eq!((report.location, report.fidelity), (Some(GridLocation::Global), Fidelity::Measured));
     }
 
     /// AC/PROV-21
@@ -273,7 +275,7 @@ mod tests {
             Some(curve(300.0))
         });
         let forecaster =
-            Forecaster::new(GridLocation::Global, Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
+            Forecaster::new(Some(GridLocation::Global), Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
 
         assert_eq!(forecaster.latest(), None, "nothing fetched yet, and latest has returned");
         release.send(()).unwrap();
@@ -330,7 +332,7 @@ mod tests {
             Some(curve(1.0))
         });
         let forecaster =
-            Forecaster::new(GridLocation::Global, Fidelity::Measured, Duration::from_secs(3600), "test", fetch)
+            Forecaster::new(Some(GridLocation::Global), Fidelity::Measured, Duration::from_secs(3600), "test", fetch)
                 .with_timing(Duration::from_millis(50), REUSE_FOR);
 
         let started = Instant::now();
@@ -351,7 +353,7 @@ mod tests {
             Some(curve(2.0))
         });
         let forecaster =
-            Forecaster::new(GridLocation::Global, Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
+            Forecaster::new(Some(GridLocation::Global), Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
 
         let (reply, answers) = mpsc::channel();
         for _ in 0..3 {
@@ -372,7 +374,7 @@ mod tests {
     fn a_failed_fetch_is_answered_with_no_curve() {
         let fetch: Fetch = Arc::new(|| None);
         let forecaster =
-            Forecaster::new(GridLocation::Global, Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
+            Forecaster::new(Some(GridLocation::Global), Fidelity::Measured, Duration::from_secs(3600), "test", fetch);
         assert_eq!(ask(&forecaster), None);
     }
 
@@ -401,7 +403,7 @@ mod tests {
             }
             (call == 1).then(|| curve(250.0))
         });
-        let forecaster = Forecaster::new(GridLocation::Global, Fidelity::Measured, Duration::from_secs(3600), "test", fetch)
+        let forecaster = Forecaster::new(Some(GridLocation::Global), Fidelity::Measured, Duration::from_secs(3600), "test", fetch)
             .with_timing(WAIT, Duration::ZERO);
 
         assert_eq!(forecaster.latest(), None, "before any fetch has finished");

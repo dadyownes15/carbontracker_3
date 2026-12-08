@@ -357,7 +357,7 @@ fn catalog(input: &Input) -> Result<SourceCatalog, String> {
             SourceInput::Intensity { id } => (
                 id,
                 SourceDescription::Intensity {
-                    location: GridLocation::Zone { zone_id: format!("replay {id}") },
+                    location: Some(GridLocation::Zone { zone_id: format!("replay {id}") }),
                     fidelity: Fidelity::Measured,
                 },
             ),

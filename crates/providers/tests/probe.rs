@@ -73,7 +73,7 @@ async fn the_resolution_starts_a_tracker_over_the_winners_alone() {
     let catalog = answer.await.unwrap().unwrap();
     assert_eq!(catalog.sources.len(), 2, "power and intensity");
     let intensity = *catalog.pairs.values().next().expect("an intensity resolves");
-    assert!(matches!(&catalog.sources[&intensity], SourceDescription::Intensity { location, .. } if location == forecaster.location()));
+    assert!(matches!(&catalog.sources[&intensity], SourceDescription::Intensity { location, .. } if location.as_ref() == forecaster.location()));
 }
 
 /// AC/PROV-11

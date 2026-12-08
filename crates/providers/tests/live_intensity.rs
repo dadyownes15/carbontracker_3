@@ -70,10 +70,10 @@ fn grid_location(resolution: &Resolution) -> GridLocation {
     resolution
         .sources()
         .find_map(|(_, source)| match source {
-            SourceDescription::Intensity { location, .. } => Some(location.clone()),
+            SourceDescription::Intensity { location, .. } => location.clone(),
             SourceDescription::Power { .. } => None,
         })
-        .expect("the grid source resolved")
+        .expect("the grid source resolved, with its grid")
 }
 
 /// The forecast, as it stands now.
@@ -163,7 +163,7 @@ async fn paid_key_forecasts_the_zone_it_bills() {
     assert_eq!(verdict(&resolution, "projection"), Some(Verdict::Covered));
     let billed = grid_location(&resolution);
     let (_, forecaster) = resolution.resolve();
-    assert_eq!(forecaster.location(), &billed);
+    assert_eq!(forecaster.location(), Some(&billed));
 
     let forecast = forecast(&forecaster).await.expect("the forecast resolves");
     assert!(!forecast.curve.is_empty());

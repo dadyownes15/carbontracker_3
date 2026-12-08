@@ -156,7 +156,7 @@ impl ConsoleSink {
         let world: Vec<String> = self
             .sources
             .values()
-            .filter(|source| matches!(source, SourceDescription::Intensity { location: GridLocation::Global, .. }))
+            .filter(|source| matches!(source, SourceDescription::Intensity { location: Some(GridLocation::Global), .. }))
             .map(ToString::to_string)
             .collect();
         let sources: Vec<String> = sources.iter().filter(|source| !world.contains(source)).cloned().collect();

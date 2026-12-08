@@ -70,7 +70,9 @@ pub enum SourceDescription {
         fidelity: Fidelity,
     },
     Intensity {
-        location: GridLocation,
+        /// The grid it measures; `None` when its provider doesn't know,
+        /// such as a stated figure with no stated location. Never a stand-in.
+        location: Option<GridLocation>,
         fidelity: Fidelity,
     },
 }
@@ -139,8 +141,8 @@ impl fmt::Display for SourceDescription {
             Self::Intensity { location, fidelity } => {
                 write!(formatter, "{}", qualified(*fidelity))?;
                 match location {
-                    GridLocation::Global => formatter.write_str("world-average grid"),
-                    location => write!(formatter, "grid {location}"),
+                    Some(GridLocation::Global) | None => formatter.write_str("world-average grid"),
+                    Some(location) => write!(formatter, "grid {location}"),
                 }
             }
         }
@@ -620,7 +622,7 @@ mod tests {
 
     fn intensity() -> SourceDescription {
         SourceDescription::Intensity {
-            location: GridLocation::Global,
+            location: None,
             fidelity: Fidelity::Stated,
         }
     }
@@ -719,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_source_reads_as_plain_words() {
-        let grid = |location, fidelity| SourceDescription::Intensity { location, fidelity }.to_string();
+        let grid = |location, fidelity| SourceDescription::Intensity { location: Some(location), fidelity }.to_string();
         let m2 = "Apple M2 Pro";
         assert_eq!(on(m2, PowerDomain::Cpu, PowerScope::DeviceTotal, Fidelity::Measured).to_string(), "Apple M2 Pro (cpu)");
         assert_eq!(

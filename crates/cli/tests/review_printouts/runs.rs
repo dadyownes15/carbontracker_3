@@ -290,7 +290,7 @@ impl Forecast {
                 Self::None => return Some(None),
             };
             let report = ForecastReport {
-                location: zone("DK"),
+                location: Some(zone("DK")),
                 fidelity: Fidelity::Modelled,
                 horizon: Duration::from_secs(24 * 3600),
                 curve,
@@ -508,7 +508,7 @@ impl Host {
     /// The day-long forecast `served_by` serves for `location`.
     fn forecasting(mut self, served_by: &'static str, location: GridLocation, fidelity: Fidelity) -> Self {
         let horizon = Duration::from_secs(24 * 3600);
-        self.forecast = Some(ForecastSource { location, horizon, fidelity, served_by });
+        self.forecast = Some(ForecastSource { location: Some(location), horizon, fidelity, served_by });
         self
     }
 }
@@ -565,7 +565,7 @@ fn nothing_found() -> Host {
 fn stated() -> Host {
     Host::new(vec![
         (id(5, 0), "static", power("static", PowerDomain::System, Fidelity::Stated)),
-        (id(12, 0), "static", intensity(GridLocation::Global, Fidelity::Stated)),
+        (id(12, 0), "static", SourceDescription::Intensity { location: None, fidelity: Fidelity::Stated }),
     ])
 }
 
@@ -698,7 +698,7 @@ fn power(device: &str, domain: PowerDomain, fidelity: Fidelity) -> SourceDescrip
 }
 
 fn intensity(location: GridLocation, fidelity: Fidelity) -> SourceDescription {
-    SourceDescription::Intensity { location, fidelity }
+    SourceDescription::Intensity { location: Some(location), fidelity }
 }
 
 #[derive(Clone, Default)]

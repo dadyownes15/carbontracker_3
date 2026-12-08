@@ -580,7 +580,7 @@ fn started_comes_before_any_event_and_says_what_the_forecast_is() {
     let forecast = started.forecast.expect("the pinned grid has a forecast");
     assert_eq!(
         (forecast.location, forecast.fidelity, forecast.served_by),
-        (GridLocation::Global, carbontracker::Fidelity::Stated, "static")
+        (Some(GridLocation::Global), carbontracker::Fidelity::Stated, "static")
     );
     let seen = recorder.seen();
     let first_event = seen.iter().position(|item| item.starts_with("span_") || item == "readout").unwrap();
