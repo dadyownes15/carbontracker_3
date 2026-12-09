@@ -227,10 +227,18 @@ Carbontracker finds your location from your IP address, or from `--zone`,
 |---|---|---|---|---|
 | Energinet | Denmark (DK1, DK2) | Yes | Yes | No |
 | NESO Carbon Intensity | Great Britain, nationally or by region | Yes | Yes | No |
-| Energy-Charts (Fraunhofer ISE) | 37 countries | Yes | Yes | No |
+| Energy-Charts (Fraunhofer ISE) | 37 countries, listed below | Yes | Yes | No |
 | Electricity Maps | Worldwide, depending on your plan | Yes | Yes | Yes |
 | Country average | Every country, from a built-in table | No | No | No |
 | World average | Anywhere | No | No | No |
+
+> [!NOTE]
+> Energy-Charts covers Austria, Belgium, Bosnia and Herzegovina, Bulgaria,
+> Croatia, Cyprus, Czechia, Denmark, Estonia, Finland, France, Georgia,
+> Germany, Greece, Hungary, Ireland, Italy, Kosovo, Latvia, Lithuania,
+> Luxembourg, Moldova, Montenegro, the Netherlands, North Macedonia, Norway,
+> Poland, Portugal, Romania, Serbia, Slovakia, Slovenia, Spain, Sweden,
+> Switzerland, Ukraine and the United Kingdom.
 
 You can also state an intensity with `--intensity`, or use the world average
 with `--global`, which contacts no one.
@@ -263,7 +271,7 @@ from carbontracker import report
 
 r = report("logs")
 print(r)                     # the same table as the command line
-print(r.total.emissions_g)   # grams of CO2eq over all runs
+print(r.usage.emissions_g)   # grams of CO2eq over all runs
 csv_text = r.csv()           # one row per run, as CSV
 ```
 
