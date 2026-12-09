@@ -937,7 +937,7 @@ def test_it_never_exits_reads_input_or_restarts(tmp_path, monkeypatch):
 
 # AC/PY-1
 def test_the_package_exports_what_users_name():
-    names = {"CarbonTracker", "Session", "Span", "RunningSpan", "Source", "Usage", "Prediction", "ProfilerSpanReport", "Report",
+    names = {"CarbonTracker", "Domain", "Fidelity", "Session", "Span", "RunningSpan", "Source", "Usage", "Prediction", "ProfilerSpanReport", "Report",
              "TrackingError", "report", "track"}
     assert set(carbontracker.__all__) == names
     for name in names:
@@ -1071,19 +1071,20 @@ def record_lines(log_dir):
 # AC/PY-38
 def test_report_sums_the_session_lines(tmp_path):
     from carbontracker import Report, report
+    from carbontracker.report import EmissionsUnit
 
     sessions = two_runs(tmp_path)
     found = report(tmp_path)
     assert isinstance(found, Report)
-    assert [run.ended for run in found.runs] == ["completed", "completed"]
-    assert found.total.runs == 2
-    assert found.total.energy_kwh == pytest.approx(sum(s["energy_kwh"] for s in sessions))
-    assert found.total.emissions_g == {"gCO2eq": pytest.approx(sum(s["emissions_g"] for s in sessions))}
-    assert [run.emissions_unit for run in found.runs] == ["gCO2eq", "gCO2eq"]
-    assert [group.path for group in found.spans] == ["epoch"]
-    assert found.spans[0].emissions_unit == "gCO2eq"
-    assert found.spans[0].count == 4
-    assert found.incomplete == [] and found.unreadable == []
+    assert [run.complete for run in found.runs] == [True, True]
+    assert len(found.select(complete=True)) == 2
+    assert found.usage.energy_kwh == pytest.approx(sum(s["energy_kwh"] for s in sessions))
+    assert found.usage.emissions_g == pytest.approx(sum(s["emissions_g"] for s in sessions))
+    assert found.usage.emissions_unit is EmissionsUnit.CO2EQ
+    assert [run.usage.emissions_unit for run in found.runs] == [EmissionsUnit.CO2EQ] * 2
+    assert [len(run.epochs) for run in found.runs] == [2, 2]
+    assert found.runs[0].epochs[0].usage.emissions_unit is EmissionsUnit.CO2EQ
+    assert len(found.select(complete=False)) == 0 and found.unreadable == []
     assert "Total (2 runs)" in str(found)
     assert found.csv().startswith("file,started,")
     assert found.table(spans=True).startswith("Span ")
@@ -1100,7 +1101,7 @@ def test_report_names_what_it_left_out(tmp_path):
     newer = tmp_path / "newer.ct"
     newer.write_text(first.read_text().replace('"format":1,', '"format":2,', 1))
     found = report(tmp_path)
-    assert found.total.runs == 2
+    assert len(found.select(complete=True)) == 2
     assert sorted(file.file for file in found.unreadable) == [str(tmp_path / "broken.ct"), str(newer)]
     assert all(file.reason for file in found.unreadable)
 
@@ -1128,9 +1129,9 @@ def test_report_leaves_out_a_run_without_its_session_line(tmp_path):
     [first, second] = records(tmp_path)
     rewrite(second, lambda line: None if line["kind"] == "session" else line)
     found = report(tmp_path)
-    assert [run.file for run in found.incomplete] == [str(second)]
-    assert found.total.runs == 1
-    assert found.total.energy_kwh == pytest.approx(sessions[0]["energy_kwh"])
+    assert [run.file for run in found.runs if not run.complete] == [str(second)]
+    assert len(found.select(complete=True)) == 1
+    assert found.usage.energy_kwh == pytest.approx(sessions[0]["energy_kwh"])
 
 
 # AC/PY-28
@@ -1141,19 +1142,21 @@ def test_absent_emissions_are_none_never_zero(tmp_path, capsys):
     sessions = two_runs(tmp_path)
     [first, second] = records(tmp_path)
     rewrite(second, without_emissions)
+    from carbontracker.report import EmissionsUnit
+
     found = report(tmp_path)
-    assert [run.emissions_g is None for run in found.runs] == [False, True]
-    assert found.total.energy_kwh == pytest.approx(sessions[0]["energy_kwh"] + sessions[1]["energy_kwh"])
-    assert found.total.emissions_g == {"gCO2eq": pytest.approx(sessions[0]["emissions_g"])}
-    assert found.total.without_emissions == 1
-    assert [run.emissions_unit for run in found.runs] == ["gCO2eq", None]
+    assert [run.usage.emissions_g is None for run in found.runs] == [False, True]
+    assert found.usage.energy_kwh == pytest.approx(sessions[0]["energy_kwh"] + sessions[1]["energy_kwh"])
+    assert found.usage.emissions_g == pytest.approx(sessions[0]["emissions_g"])
+    assert [run.usage.emissions_unit for run in found.runs] == [EmissionsUnit.CO2EQ, None]
 
     rewrite(first, without_emissions)
     found = report(tmp_path)
-    assert found.total.emissions_g == {} and found.total.without_emissions == 2
-    assert found.spans[0].emissions_g is None
+    assert found.usage.emissions_g is None and found.usage.emissions_unit is None
+    assert found.runs[0].spans[0].usage.emissions_g is None
+    assert found.usage.equivalents() == {}
     energy, co2eq, _ = parser.aggregate_consumption(tmp_path)
-    assert energy == pytest.approx(found.total.energy_kwh) and math.isnan(co2eq)
+    assert energy == pytest.approx(found.usage.energy_kwh) and math.isnan(co2eq)
 
 
 def counting(unit):
@@ -1168,21 +1171,23 @@ def counting(unit):
 
 
 # AC/PY-61
+# AC/PY-67
 def test_grams_that_count_different_things_are_never_added(tmp_path, capsys):
     from carbontracker import parser, report
+    from carbontracker.report import EmissionsUnit
 
     sessions = two_runs(tmp_path)
     [first, second] = records(tmp_path)
     rewrite(first, counting("gCO2/kWh"))
     rewrite(second, counting("gCO2eq/kWh"))
     found = report(tmp_path)
-    assert found.total.emissions_g == {
-        "gCO2": pytest.approx(sessions[0]["emissions_g"]),
-        "gCO2eq": pytest.approx(sessions[1]["emissions_g"]),
-    }
-    assert found.total.energy_kwh == pytest.approx(sessions[0]["energy_kwh"] + sessions[1]["energy_kwh"])
-    assert [run.emissions_unit for run in found.runs] == ["gCO2", "gCO2eq"]
-    assert [(group.path, group.emissions_unit) for group in found.spans] == [("epoch", "gCO2"), ("epoch", "gCO2eq")]
+    assert found.usage.emissions_g is None and found.usage.emissions_unit is None
+    assert found.usage.energy_kwh == pytest.approx(sessions[0]["energy_kwh"] + sessions[1]["energy_kwh"])
+    co2 = found.select(emissions_unit=EmissionsUnit.CO2).usage
+    assert (co2.emissions_g, co2.emissions_unit) == (pytest.approx(sessions[0]["emissions_g"]), EmissionsUnit.CO2)
+    assert found.select(emissions_unit="gCO2eq").usage.emissions_g == pytest.approx(sessions[1]["emissions_g"])
+    assert [run.usage.emissions_unit for run in found.runs] == [EmissionsUnit.CO2, EmissionsUnit.CO2EQ]
+    assert found.select(emissions_unit=EmissionsUnit.CO2).usage.equivalents() == {}
     with pytest.raises(ValueError, match="gCO2, gCO2eq"):
         parser.aggregate_consumption(tmp_path)
 
@@ -1226,9 +1231,9 @@ def test_the_2_4_7_parser_keeps_its_names(tmp_path, capsys):
 
     two_runs(tmp_path)
     capsys.readouterr()  # the runs' own warnings
-    total = report(tmp_path).total
+    total = report(tmp_path).usage
     energy, co2eq, equivalents = parser.aggregate_consumption(tmp_path)
-    assert (energy, co2eq) == pytest.approx((total.energy_kwh, total.emissions_g["gCO2eq"]))
+    assert (energy, co2eq) == pytest.approx((total.energy_kwh, total.emissions_g))
     assert "km travelled by car" in equivalents
     parser.print_aggregate(tmp_path)
     assert capsys.readouterr().out.startswith("The training of models in this work is estimated to use")

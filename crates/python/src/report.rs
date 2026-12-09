@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use carbontracker_run::presentation::{self, report as text};
-use carbontracker_run::{SpanGroup, Total, check_project, project_folder, read_report, record};
+use carbontracker_run::{Run, SettledSpan, SpanGroup, Total, check_project, project_folder, read_readings, read_report, record};
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -51,6 +51,7 @@ pub fn report(py: Python<'_>, mut paths: Vec<PathBuf>, project: Option<String>) 
         item.set_item("emissions_g", grams)?;
         item.set_item("emissions_unit", unit(grams, run.unit))?;
         item.set_item("complete", run.is_complete())?;
+        detail(py, &item, run)?;
         runs.append(item)?;
     }
     dict.set_item("runs", runs)?;
@@ -80,6 +81,178 @@ pub fn report(py: Python<'_>, mut paths: Vec<PathBuf>, project: Option<String>) 
     words.set_item("notes", text::notes(&read).iter().map(|note| presentation::note(note)).collect::<Vec<_>>())?;
     dict.set_item("text", words)?;
     Ok(dict)
+}
+
+/// Every source's raw readings in the record at `file`, by source id: its
+/// `samples` as `(seconds, value)` and its `failures` as
+/// `(seconds, failure, detail)`.
+#[pyfunction]
+pub fn readings(py: Python<'_>, file: PathBuf) -> PyResult<Bound<'_, PyDict>> {
+    let found = py.detach(|| read_readings(&file))?;
+    let dict = PyDict::new(py);
+    for (source, readings) in found {
+        let item = PyDict::new(py);
+        let samples: Vec<(f64, f64)> =
+            readings.samples.iter().map(|(at, value)| (crate::convert::seconds(at), *value)).collect();
+        item.set_item("samples", samples)?;
+        let failures: Vec<(f64, String, Option<String>)> = readings
+            .failures
+            .iter()
+            .map(|(at, failed)| (crate::convert::seconds(at), failure(failed), failed.detail.clone()))
+            .collect();
+        item.set_item("failures", failures)?;
+        dict.set_item(source, item)?;
+    }
+    Ok(dict)
+}
+
+/// A failed read's kind, from the record's vocabulary: a provider's error
+/// by its own kind, a panic as `crashed`.
+fn failure(failed: &record::Failed) -> String {
+    use record::{Failure, ProviderError};
+    let name = match (failed.failure, failed.error) {
+        (Failure::Provider, Some(ProviderError::Denied)) => "denied",
+        (Failure::Provider, Some(ProviderError::RateLimited)) => "rate_limited",
+        (Failure::Provider, Some(ProviderError::Invalid)) => "invalid",
+        (Failure::Provider, Some(ProviderError::Unavailable) | None) => "unavailable",
+        (Failure::Unanswered, _) => "unanswered",
+        (Failure::TimedOut, _) => "timed_out",
+        (Failure::Stalled, _) => "stalled",
+        (Failure::Panicked, _) => "crashed",
+        (Failure::Retired, _) => "retired",
+    };
+    name.to_owned()
+}
+
+/// What a run's record says beyond its summary row: its epochs, sources,
+/// spans and per-source usage, for `carbontracker.report`'s `Usage`.
+fn detail<'py>(py: Python<'py>, item: &Bound<'py, PyDict>, run: &Run) -> PyResult<()> {
+    item.set_item("epochs_planned", run.epochs.as_ref().map(|epochs| epochs.planned))?;
+    item.set_item(
+        "interrupted",
+        run.outcome.as_ref().is_some_and(|outcome| outcome.ended == record::Ended::Interrupted),
+    )?;
+    item.set_item("last", crate::convert::seconds(&run.last))?;
+    let sources = PyList::empty(py);
+    let mut pairs = std::collections::BTreeMap::new();
+    if let Some(catalog) = &run.catalog {
+        for source in &catalog.sources {
+            sources.append(catalog_source(py, source)?)?;
+        }
+        pairs.clone_from(&catalog.pairs);
+    }
+    item.set_item("sources", sources)?;
+    item.set_item("pairs", pairs)?;
+    let spans = PyList::empty(py);
+    for span in &run.spans {
+        spans.append(settled_span(py, span)?)?;
+    }
+    item.set_item("spans", spans)?;
+    match &run.session {
+        Some(session) => {
+            item.set_item("per_source", per_source(py, &session.per_source)?)?;
+            let means = PyDict::new(py);
+            for intensity in &session.intensities {
+                means.set_item(&intensity.source, intensity.mean_g_per_kwh)?;
+            }
+            item.set_item("intensity_means", means)?;
+        }
+        None => {
+            item.set_item("per_source", py.None())?;
+            item.set_item("intensity_means", PyDict::new(py))?;
+        }
+    }
+    Ok(())
+}
+
+fn catalog_source<'py>(py: Python<'py>, source: &record::Source) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("id", source.id())?;
+    dict.set_item("provider", source.provider())?;
+    dict.set_item("fidelity", fidelity(source.fidelity()))?;
+    match source {
+        record::Source::Power { device, domain, unit, .. } => {
+            dict.set_item("role", "power")?;
+            dict.set_item("name", device)?;
+            dict.set_item("domain", domain_name(*domain))?;
+            let unit = match unit {
+                record::PowerUnit::Watts => "W",
+                record::PowerUnit::Joules => "J",
+            };
+            dict.set_item("unit", unit)?;
+        }
+        record::Source::Intensity { location, unit, provider, .. } => {
+            dict.set_item("role", "intensity")?;
+            let place = location.as_ref().map_or_else(|| provider.clone(), grid);
+            dict.set_item("name", format!("grid {place}"))?;
+            dict.set_item("domain", py.None())?;
+            dict.set_item("unit", emissions_unit(*unit))?;
+        }
+    }
+    Ok(dict)
+}
+
+fn settled_span<'py>(py: Python<'py>, span: &SettledSpan) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("id", span.id)?;
+    dict.set_item("name", &span.settled.name)?;
+    dict.set_item("parent", span.parent)?;
+    dict.set_item("started", crate::convert::seconds(&span.started))?;
+    dict.set_item("stopped", span.stopped.as_ref().map(crate::convert::seconds))?;
+    dict.set_item("duration_s", span.settled.duration_s)?;
+    dict.set_item("energy_kwh", span.settled.energy_kwh)?;
+    dict.set_item("emissions_g", span.settled.emissions_g)?;
+    dict.set_item("per_source", per_source(py, &span.settled.per_source)?)?;
+    Ok(dict)
+}
+
+fn per_source<'py>(
+    py: Python<'py>,
+    usages: &std::collections::BTreeMap<String, record::Usage>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    for (id, usage) in usages {
+        let item = PyDict::new(py);
+        item.set_item("energy_kwh", usage.energy_kwh)?;
+        item.set_item("emissions_g", usage.emissions_g)?;
+        dict.set_item(id, item)?;
+    }
+    Ok(dict)
+}
+
+fn fidelity(fidelity: record::Fidelity) -> &'static str {
+    match fidelity {
+        record::Fidelity::Measured => "measured",
+        record::Fidelity::Stated => "stated",
+        record::Fidelity::Modelled => "modelled",
+        record::Fidelity::Assumed => "assumed",
+    }
+}
+
+fn domain_name(domain: record::Domain) -> &'static str {
+    match domain {
+        record::Domain::Cpu => "cpu",
+        record::Domain::Gpu => "gpu",
+        record::Domain::Ram => "ram",
+        record::Domain::Ane => "ane",
+        record::Domain::System => "system",
+    }
+}
+
+/// What grams billed at an intensity in `unit` count, e.g. `gCO2eq`.
+fn emissions_unit(unit: record::IntensityUnit) -> String {
+    presentation::unit::grams(text::unit(unit)).to_owned()
+}
+
+/// A grid location for people, e.g. `DK-DK2` or `world average`.
+fn grid(location: &record::Grid) -> String {
+    match location {
+        record::Grid::Zone(zone) => zone.clone(),
+        record::Grid::Country(country) => country.clone(),
+        record::Grid::Coordinates([latitude, longitude]) => format!("{latitude:.2}, {longitude:.2}"),
+        record::Grid::DataCenter { provider, region } => format!("{provider} {region}"),
+        record::Grid::Global => "world average".to_owned(),
+    }
 }
 
 /// What `grams` of CO2eq is equivalent to, as `{unit: amount}`.

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::domain::report::{Report, Unreadable};
+use crate::domain::report::{self, Readings, Report, Unreadable};
 
 /// Reads every `.ct` file under `paths`, searching folders recursively and
 /// following links, each file once; with `project`, keeps only the runs of
@@ -26,6 +26,14 @@ pub fn read_report(paths: &[PathBuf], project: Option<&str>) -> io::Result<Repor
         }
     }
     Ok(report)
+}
+
+/// Every source's raw readings in the record at `file`, by source id. A file
+/// that can't be read fails with what went wrong; a record that can't be
+/// read, with [io::ErrorKind::InvalidData].
+pub fn read_readings(file: &Path) -> io::Result<BTreeMap<String, Readings>> {
+    let text = std::fs::read_to_string(file)?;
+    report::readings(&text).map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {reason}", file.display())))
 }
 
 /// Adds the `.ct` files at `path`, keyed by their canonical path so each is

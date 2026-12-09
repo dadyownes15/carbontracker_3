@@ -14,6 +14,6 @@ pub mod sinks;
 
 pub use folder::Folder;
 pub use project::{check_project, project_folder};
-pub use report::read_report;
+pub use report::{read_readings, read_report};
 pub use projectors::{EPOCH, LatestForecast, Predictor, prediction};
 pub use sinks::{Console, ConsoleSink, JsonlSink, Verbosity, standard_sinks};
