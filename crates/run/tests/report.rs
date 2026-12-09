@@ -231,6 +231,19 @@ fn spans_are_grouped_by_path_across_runs() {
     assert_eq!(forward.without_emissions, 1);
 }
 
+/// AC/FE-25: the groups follow the runs in the order they started, whatever
+/// order their files are read in.
+#[test]
+fn span_groups_are_in_the_order_their_runs_started() {
+    let late = Lines::started("2026-10-27T10:00:00Z", "late").span(1, "eval", None, 1.0, None);
+    let early = Lines::started("2026-10-25T10:00:00Z", "early")
+        .span(1, "train", None, 1.0, None)
+        .span(2, "eval", None, 1.0, None);
+    let report = report(&[("a-late.ct", late.text()), ("b-early.ct", early.text())]);
+    let paths: Vec<_> = report.spans().iter().map(|group| group.path.as_str()).collect();
+    assert_eq!(paths, ["train", "eval"]);
+}
+
 /// AC/FE-21
 #[test]
 fn read_report_finds_ct_files_in_folders_once_each() {

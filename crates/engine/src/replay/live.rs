@@ -23,7 +23,7 @@ use crate::application::subscribers::subscription;
 use crate::application::tracker::Tracker;
 use crate::config::Announcements;
 use crate::domain::reading::UnreadyActions;
-use crate::domain::source::{GridLocation, SourceCatalog, SourceDescription};
+use crate::domain::source::{GridLocation, IntensityUnit, SourceCatalog, SourceDescription};
 use crate::domain::{
     Cooldown, Fidelity, PowerScope, PowerUsageEffectiveness, ProviderError, ProviderId, Sample, SampleKind, SourceId,
     SpanId, TrackerCommand, TrackerEvent, TrackerMessage, Work,
@@ -527,6 +527,7 @@ fn catalog(input: &Input) -> Result<SourceCatalog, String> {
                     SourceDescription::Intensity {
                         location: Some(GridLocation::Zone { zone_id: format!("replay {}.{slot}", provider.id) }),
                         fidelity: Fidelity::Measured,
+                        unit: IntensityUnit::GramsCo2eq,
                     },
                 ),
             };

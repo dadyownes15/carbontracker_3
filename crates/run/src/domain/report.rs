@@ -15,6 +15,10 @@ pub struct Report {
     pub runs: Vec<Run>,
     pub unreadable: Vec<Unreadable>,
     spans: Vec<SpanGroup>,
+    /// Where each of `spans` was first seen: the start of the earliest run
+    /// that settled it, and its place in that run. Keeps the groups in the
+    /// order the runs started, whatever order their files are read in.
+    first: Vec<(DateTime<Utc>, usize)>,
     index: HashMap<(String, Option<IntensityUnit>), usize>,
     /// Keeps only this project's runs, and those of the projects below it.
     project: Option<String>,
@@ -149,6 +153,7 @@ impl Report {
             unit,
         };
         let mut started_spans: HashMap<u64, (String, Option<u64>)> = HashMap::new();
+        let mut settled = 0;
         for record in lines {
             match record.line {
                 Line::SpanStarted(span) => {
@@ -159,7 +164,8 @@ impl Report {
                 }
                 Line::SpanSettled(span) => {
                     let path = path(&started_spans, span.span, &span.name);
-                    self.settle(path, unit, span.energy_kwh, span.emissions_g);
+                    self.settle(path, unit, (started, settled), span.energy_kwh, span.emissions_g);
+                    settled += 1;
                 }
                 Line::Outcome(outcome) => run.outcome = Some(outcome),
                 Line::Session(session) => run.session = Some(session),
@@ -168,6 +174,7 @@ impl Report {
         }
         let at = self.runs.partition_point(|other| other.started <= run.started);
         self.runs.insert(at, run);
+        self.order_spans();
     }
 
     /// The runs without a `session` line, left out of [Report::total].
@@ -191,14 +198,16 @@ impl Report {
         total
     }
 
-    /// The span groups, in the order their paths were first seen.
+    /// The span groups, in the order their paths were first seen, going
+    /// through the runs in the order they started.
     pub fn spans(&self) -> &[SpanGroup] {
         &self.spans
     }
 
-    fn settle(&mut self, path: String, unit: Option<IntensityUnit>, kwh: f64, grams: Option<f64>) {
-        let spans = &mut self.spans;
+    fn settle(&mut self, path: String, unit: Option<IntensityUnit>, seen: (DateTime<Utc>, usize), kwh: f64, grams: Option<f64>) {
+        let (spans, first) = (&mut self.spans, &mut self.first);
         let index = *self.index.entry((path.clone(), unit)).or_insert_with(|| {
+            first.push(seen);
             spans.push(SpanGroup {
                 path,
                 unit,
@@ -211,6 +220,7 @@ impl Report {
             });
             spans.len() - 1
         });
+        self.first[index] = self.first[index].min(seen);
         let group = &mut self.spans[index];
         group.count += 1;
         group.energy_kwh += kwh;
@@ -219,6 +229,18 @@ impl Report {
         match grams {
             Some(grams) => *group.emissions_g.get_or_insert(0.0) += grams,
             None => group.without_emissions += 1,
+        }
+    }
+
+    /// Puts the groups in the order they were first seen.
+    fn order_spans(&mut self) {
+        let mut order: Vec<usize> = (0..self.spans.len()).collect();
+        order.sort_by_key(|&index| self.first[index]);
+        let mut spans: Vec<Option<SpanGroup>> = std::mem::take(&mut self.spans).into_iter().map(Some).collect();
+        self.spans = order.iter().map(|&index| spans[index].take().expect("each group once")).collect();
+        self.first = order.iter().map(|&index| self.first[index]).collect();
+        for (at, group) in self.spans.iter().enumerate() {
+            self.index.insert((group.path.clone(), group.unit), at);
         }
     }
 }
