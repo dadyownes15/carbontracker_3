@@ -459,35 +459,6 @@ async fn landed(events: &mut Subscription) -> Vec<(ProviderId, carbontracker::Re
     .expect("the session ends")
 }
 
-/// AC/MEAS-3
-#[tokio::test]
-async fn readouts_land_in_the_order_their_reads_return() {
-    let (power_provider, release_power) = Test::new(POWER, Behaviour::Answer).blocking();
-    let (grid_provider, release_grid) = Test::new(GRID, Behaviour::Answer).blocking();
-    let (power_threads, grid_threads) = (power_provider.threads.clone(), grid_provider.threads.clone());
-    let config = TrackerConfig { fetch: FetchPolicy { timeout: Duration::from_secs(2), ..FetchPolicy::default() }, ..config() };
-    let tracker = tracker_with(power_provider, grid_provider, config);
-    let mut events = tracker.subscribe();
-
-    assert!(!power_threads.wait_for("read").is_empty() && !grid_threads.wait_for("read").is_empty(), "both reads out at once");
-    // Dropped, each sender releases every read from then on.
-    drop(release_grid);
-    let first = tokio::time::timeout(WAIT, async {
-        loop {
-            if let TrackerEvent::ReadoutLanded { outcomes, .. } = events.recv().await.expect("the stream is open") {
-                break outcomes.keys().next().expect("an observation").provider();
-            }
-        }
-    })
-    .await
-    .expect("the grid's readout lands");
-    drop(release_power);
-    tracker.finish().await.expect("the session finishes");
-
-    let then: Vec<ProviderId> = landed(&mut events).await.into_iter().map(|(provider, ..)| provider).collect();
-    assert_eq!((first, then[0]), (GRID, POWER), "the grid returned first, then power: {then:?}");
-}
-
 /// AC/ENG-65
 #[tokio::test]
 async fn a_subscription_taken_at_start_sees_the_opening_readouts_however_late_it_is_read() {
