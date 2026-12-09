@@ -14,13 +14,6 @@ pip install --no-index --find-links https://github.com/dadyownes15/carbontracker
 This gives you two interfaces: a Python API and a command-line interface
 (CLI).
 
-| | Supported |
-|---|---|
-| Python | 3.9 or later |
-| Linux | x86-64 and ARM64 (manylinux wheels) |
-| macOS (Apple silicon) | Supported |
-| macOS (Intel, x86-64) | Not supported |
-| Windows | Not supported |
 
 ## Tracking your first script
 
@@ -278,6 +271,14 @@ csv_text = r.csv()           # one row per run, as CSV
 `carbontracker report --help` lists the rest, such as grouping by span,
 filtering by project and saving CSV files.
 
+## Compatibility
+| | Supported |
+|---|---|
+| Python | 3.9 or later |
+| Linux | x86-64 and ARM64 (manylinux wheels) |
+| macOS (Apple silicon) | Supported |
+| macOS (Intel, x86-64) | Not supported |
+| Windows | Not supported |
 ## License
 
 MIT. See [LICENSE](LICENSE).
