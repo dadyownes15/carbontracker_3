@@ -8,7 +8,7 @@ experiment anything.
 ## Installation
 
 ```sh
-pip install --no-index --find-links https://github.com/dadyownes15/carbontracker_3/releases/expanded_assets/v3.0.0.dev2 carbontracker
+pip install --no-index --find-links https://github.com/dadyownes15/carbontracker_3/releases/expanded_assets/v3.0.0.dev4 carbontracker
 ```
 
 This gives you two interfaces: a Python API and a command-line interface
