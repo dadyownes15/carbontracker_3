@@ -1,0 +1,151 @@
+[project]
+site_url = "https://www.example.com/"
+site_name = "Carbontracker"
+site_description = "Track the energy use and carbon emissions of machine learning, and of any other program."
+# site_author = "Your name"
+
+# copyright = "Copyright &copy; 2026 Your name"
+
+repo_url = "https://github.com/dadyownes15/carbontracker_3"
+repo_name = "dadyownes15/carbontracker_3"
+# edit_uri = "edit/main/docs/"
+
+nav = [
+  { "Getting Started" = [
+    { "Installation" = "get_started/installation.md" },
+    { "Tracking your first script" = "get_started/first_script.md" },
+    { "Getting power & carbon intensities" = "get_started/power_and_intensity.md" },
+    { "Generating reports" = "get_started/reports.md" },
+    { "Further reading" = "get_started/further_reading.md" },
+  ] },
+  { "User guides" = [
+    "guides/index.md",
+    { "Tracking your research project" = "guides/research_project.md" },
+    { "Tracking on Slurm" = "guides/slurm.md" },
+    { "Migrating from 2.4.7" = "guides/migrating_from_2.md" },
+  ] },
+  { "Concepts" = [
+    "concepts/index.md",
+    { "Measuring power" = "concepts/measurement.md" },
+    { "Carbon intensity" = "concepts/carbon_intensity.md" },
+    { "Spans and epochs" = "concepts/spans.md" },
+    { "Predictions" = "concepts/predictions.md" },
+  ] },
+  { "Examples" = [
+    "examples/index.md",
+    { "Training on MNIST" = "examples/mnist.md" },
+  ] },
+  { "API documentation" = [
+    "api_documentation/index.md",
+    { "Python API" = "api_documentation/python_api.md" },
+    { "CLI" = "api_documentation/cli.md" },
+    { "Record formats" = "api_documentation/records.md" },
+  ] },
+  { "Architecture" = [
+    "architecture/index.md",
+    { "The engine" = "architecture/engine.md" },
+  ] },
+  { "Changelog" = "changelog.md" },
+]
+
+# extra_css = ["stylesheets/extra.css"]
+# extra_javascript = ["javascripts/extra.js"]
+
+[project.theme]
+# variant = "classic"
+# custom_dir = "overrides"
+# favicon = "images/favicon.png"
+language = "en"
+features = [
+  "announce.dismiss",
+  # "content.action.edit",
+  # "content.action.view",
+  "content.code.annotate",
+  "content.code.copy",
+  "content.code.select",
+  "content.footnote.tooltips",
+  "content.tabs.link",
+  "content.tooltips",
+  # "header.autohide",
+  # "navigation.expand",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  # "navigation.instant.progress",
+  "navigation.path",
+  # "navigation.prune",
+  "navigation.sections",
+  # "navigation.tabs",
+  # "navigation.tabs.sticky",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  # "toc.follow",
+  # "toc.integrate",
+]
+
+# logo = "assets/logo.png"
+
+# [project.theme.icon]
+# logo = "lucide/smile"
+
+# [project.theme.font]
+# text = "Inter"
+# code = "Jetbrains Mono"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+# [[project.extra.social]]
+# icon = "fontawesome/brands/github"
+# link = "https://github.com/user/repo"
+
+# [[project.extra.social]]
+# icon = "fontawesome/brands/mastodon"
+# link = "https://fosstodon.org/@user"
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.arithmatex.generic = true
+pymdownx.betterem = {}
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.magiclink = {}
+pymdownx.mark = {}
+pymdownx.smartsymbols = {}
+# pymdownx.snippets.base_path = "includes"
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.tasklist.custom_checkbox = true
+pymdownx.tilde = {}

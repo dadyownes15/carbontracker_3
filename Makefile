@@ -3,9 +3,15 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/sh
 
-# The repo's own virtualenv, if there is one, holds maturin and pytest.
+# The repo's own virtualenv, made by `make setup` (uv), holds maturin and pytest.
+# Named by full path too: make 3.81, which macOS ships, runs a plain command
+# without looking at a PATH the Makefile exports.
+MATURIN ?= maturin
+PYTEST ?= pytest
 ifneq ($(wildcard .venv/bin),)
 export PATH := $(CURDIR)/.venv/bin:$(PATH)
+MATURIN := $(CURDIR)/.venv/bin/maturin
+PYTEST := $(CURDIR)/.venv/bin/pytest
 endif
 
 QUICKCHECK_CASES ?= 200
@@ -29,18 +35,26 @@ test: no-bless ## Rust tests, and the QuickCheck counterexamples replayed
 	cargo test --workspace
 	cargo test -p carbontracker --features replay --test replay_cases
 
+.PHONY: setup
+setup: ## Make .venv with the package and the dev tools (needs uv)
+	uv sync
+
+.PHONY: setup-docs
+setup-docs: ## Add the docs tools to .venv (Python 3.11 or later)
+	uv sync --group docs
+
 .PHONY: build-dev
 build-dev: ## Build the Python package into the active environment
-	maturin develop -m crates/python/Cargo.toml --quiet
+	$(MATURIN) develop -m crates/python/Cargo.toml --quiet
 
 .PHONY: wheel
 wheel: ## Build the Python wheel into dist/
-	maturin build --release -m crates/python/Cargo.toml -o dist
+	$(MATURIN) build --release -m crates/python/Cargo.toml -o dist
 
 # From inside tests/ so the installed package is imported, not the source tree.
 .PHONY: test-python
 test-python: no-bless ## Python tests against the installed package
-	cd crates/python/tests && pytest -q
+	cd crates/python/tests && $(PYTEST) -q
 
 .PHONY: quickcheck
 quickcheck: ## Generated programs through the engine (needs cabal)
@@ -65,7 +79,7 @@ live: ## Tests that need network; Electricity Maps ones need keys
 
 .PHONY: python
 python:
-	@if command -v maturin >/dev/null 2>&1; then $(MAKE) --no-print-directory build-dev test-python; \
+	@if command -v $(MATURIN) >/dev/null 2>&1; then $(MAKE) --no-print-directory build-dev test-python; \
 	else echo "python: skipped (no maturin)"; fi
 
 .PHONY: all

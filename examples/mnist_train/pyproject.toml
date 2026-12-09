@@ -1,0 +1,22 @@
+# The MNIST example's own environment: uv sync, then uv run train.py.
+# carbontracker comes from this checkout, so uv builds it with maturin.
+
+[project]
+name = "mnist-train"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "carbontracker",
+    "torch>=2.4",
+    "torchvision>=0.19",
+]
+
+[tool.uv]
+# A script folder, not a package to install.
+package = false
+
+[tool.uv.sources]
+carbontracker = { path = "../../crates/python", editable = true }
+
+# Its own workspace, so uv does not try to join the repo's.
+[tool.uv.workspace]

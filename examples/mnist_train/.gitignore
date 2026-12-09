@@ -1,0 +1,6 @@
+# The uv environment and what running the example produces.
+.venv/
+__pycache__/
+*.pyc
+data/
+logs/

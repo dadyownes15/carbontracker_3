@@ -60,9 +60,22 @@ the fixtures** the offline tests use (`crates/providers/src/application/tests/`)
 
 ### Python
 
+The Python tools are managed with [uv](https://docs.astral.sh/uv/) and locked
+in `uv.lock`. Once, and after the lock changes:
+
+```sh
+make setup        # .venv with the package, maturin and pytest
+make setup-docs   # also the docs tools (Python 3.11 or later)
+```
+
+Then:
+
 ```sh
 make build-dev test-python
 ```
+
+Add a tool with `uv add --group dev <name>` (or `--group docs`), and commit
+`uv.lock` with it.
 
 The extension must be rebuilt after any Rust change, or pytest tests the last
 build.

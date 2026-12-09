@@ -1,0 +1,22 @@
+# The repo's Python tooling, managed with uv. The package itself is
+# crates/python; this root only holds the development and docs tools.
+
+[tool.uv.workspace]
+members = ["crates/python"]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.9.4,<2",
+    "pytest>=8",
+]
+docs = [
+    "zensical>=0.1.6",
+    "mkdocstrings-python>=2",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.uv.dependency-groups]
+# Zensical needs Python 3.11; the package and its tests support 3.9.
+docs = { requires-python = ">=3.11" }

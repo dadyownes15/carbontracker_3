@@ -14,3 +14,5 @@ logs/
 # The wheel make wheel builds.
 dist/
 .claude/
+# The docs site zensical build writes.
+site/

@@ -29,3 +29,14 @@ carbontracker = "carbontracker.cli:main"
 [tool.maturin]
 python-source = "python"
 module-name = "carbontracker._native"
+
+[tool.uv]
+# uv installs this package into the repo's .venv; rebuild it when any Rust it
+# links changes, not only when this file does.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "../../Cargo.lock" },
+    { file = "../*/Cargo.toml" },
+    { file = "../*/src/**/*.rs" },
+]
