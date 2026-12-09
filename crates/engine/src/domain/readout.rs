@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::reading::{Failure, Skip};
+use super::units::Timestamp;
 use super::sample_store::Sample;
 use super::source::SourceId;
 
@@ -48,6 +49,18 @@ pub enum Observation {
 pub struct ReadoutResponse {
     pub id: ReadoutId,
     outcomes: HashMap<SourceId, Observation>,
+    /// When a read that answered it found its values current, and until
+    /// when they stay current; see [Current]. `None` if no read did.
+    current: Option<Current>,
+}
+
+/// When a read found a provider's values current, and how long they stay so:
+/// until its cooldown ends, as no read can say anything new before then.
+/// `until` is `None` if the provider is never read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Current {
+    pub from: Timestamp,
+    pub until: Option<Timestamp>,
 }
 
 impl ReadoutResponse {
@@ -56,7 +69,19 @@ impl ReadoutResponse {
         Self {
             id,
             outcomes: HashMap::new(),
+            current: None,
         }
+    }
+
+    /// Mark the values a read answered this with as current over `current`.
+    pub fn current(mut self, current: Current) -> Self {
+        self.current = Some(current);
+        self
+    }
+
+    /// When the values a read answered this with were current, if one did.
+    pub fn current_over(&self) -> Option<Current> {
+        self.current
     }
 
     /// Record the [Sample]s `source` reported, as [Observation::Unchanged] if

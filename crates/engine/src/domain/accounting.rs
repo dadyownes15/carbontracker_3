@@ -120,8 +120,13 @@ pub fn bill(
     share(segment).into_iter().map(|(span, share)| (span, whole * share)).collect()
 }
 
-/// How many samples `segment`'s source and its intensity have in `[from, to)`,
-/// so adjacent segments count each sample once.
+/// How many samples `segment`'s source has in `[from, to)`, so adjacent
+/// segments count each sample once; and for its intensity, how many samples
+/// and reads that found its value current fall in the segment.
+///
+/// A held intensity is stamped when its value began to hold, as its
+/// publisher says, so a value read during a short segment is stamped before
+/// it. A read that found it current, new or unchanged, counts instead.
 pub fn count_samples(
     catalog: &SourceCatalog,
     sample_store: &SampleStore,
@@ -130,15 +135,17 @@ pub fn count_samples(
     let Ok(interval) = TimeInterval::new(segment.from, segment.to) else {
         return HashMap::new();
     };
-    std::iter::once(segment.source)
-        .chain(catalog.intensity_of(segment.source))
-        .map(|id| (id, sample_store.samples_within(id, &interval)))
-        .collect()
+    let power = (segment.source, sample_store.samples_within(segment.source, &interval));
+    let intensity = catalog.intensity_of(segment.source).map(|id| {
+        (id, sample_store.samples_within(id, &interval) + sample_store.current_within(id, &interval))
+    });
+    std::iter::once(power).chain(intensity).collect()
 }
 
 #[cfg(test)]
 mod segment_tests {
     use super::*;
+    use crate::domain::Current;
     use crate::domain::{
         Fidelity, GridLocation, IntensityUnit, PowerDomain, PowerScope, ProviderId, Sample, SampleKind,
         SourceDescription, Timestamp,
@@ -365,6 +372,40 @@ mod segment_tests {
         ]);
         let counts = count_samples(&catalog(), &store, &segment(cpu(), 3050, 3250, &[1]));
         assert_eq!(counts, HashMap::from([(cpu(), 2), (dk1(), 1)]));
+    }
+
+    /// The value Energinet published at 09:05, read by the probe at 09:12:09,
+    /// with the span opening a moment later: 0, 429 s and 429.1 s here.
+    fn read_before_the_span() -> SampleStore {
+        store(&[(cpu(), &[(429_100, 5.0), (454_300, 20.0)]), (dk1(), &[(0, 101.0)])])
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_that_found_the_intensity_current_counts_though_its_value_is_older() {
+        let mut store = read_before_the_span();
+        let current = Current { from: at(429_000), until: Some(at(491_000)) };
+        store.mark_current(dk1(), current);
+        let counts = count_samples(&catalog(), &store, &segment(cpu(), 429_100, 454_300, &[1]));
+        assert_eq!(counts[&dk1()], 1, "read inside its cooldown, so still current");
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_whose_value_went_stale_before_the_segment_does_not_count() {
+        let mut store = read_before_the_span();
+        store.mark_current(dk1(), Current { from: at(0), until: Some(at(62_000)) });
+        let counts = count_samples(&catalog(), &store, &segment(cpu(), 429_100, 454_300, &[1]));
+        assert_eq!(counts[&dk1()], 0);
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn only_a_held_series_is_found_current() {
+        let mut store = read_before_the_span();
+        store.mark_current(cpu(), Current { from: at(429_000), until: None });
+        let counts = count_samples(&catalog(), &store, &segment(cpu(), 430_000, 431_000, &[1]));
+        assert_eq!(counts[&cpu()], 0, "a power sample is stamped when it was read: nothing to make up for");
     }
 
     /// AC/MEAS-78

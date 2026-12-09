@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::SourceDescription;
 use crate::domain::units::{Grams, Joules};
+use crate::domain::readout::Current;
 use crate::domain::{SourceId, SourceKind, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +82,7 @@ impl SampleStore {
                 kind,
                 sample_kind,
                 points: Vec::with_capacity(series_capacity),
+                current: Vec::new(),
             };
             if map.insert(key, entry).is_some() {
                 return Err(SampleStoreError::DuplicateSourceKey(key));
@@ -170,6 +172,39 @@ impl SampleStore {
         Ok(())
     }
 
+    /// Record that a read found `source`'s held value current over `current`.
+    /// Ignored for any series that does not hold its values: only a held
+    /// sample is stamped when its value began, not when it was read.
+    ///
+    /// Reads land in order, so one that starts while the last is still
+    /// current extends it rather than adding another.
+    pub fn mark_current(&mut self, source: SourceId, current: Current) {
+        let Some(series) = self.series.get_mut(&source).filter(|series| series.sample_kind == SampleKind::Held) else {
+            return;
+        };
+        match series.current.last_mut() {
+            Some(last) if last.until.is_none_or(|until| current.from <= until) => {
+                last.from = last.from.min(current.from);
+                last.until = last.until.zip(current.until).map(|(a, b)| a.max(b));
+            }
+            _ => series.current.push(current),
+        }
+    }
+
+    /// How many stretches of reads found `source`'s held value current at some
+    /// time in `interval`.
+    pub fn current_within(&self, source: SourceId, interval: &TimeInterval) -> usize {
+        self.series.get(&source).map_or(0, |series| {
+            series
+                .current
+                .iter()
+                .filter(|current| {
+                    current.from < *interval.end() && current.until.is_none_or(|until| until > *interval.start())
+                })
+                .count()
+        })
+    }
+
     /// [SampleStore::delete_before_each] with `cutoff` for every series, or
     /// none.
     #[cfg(test)]
@@ -184,6 +219,13 @@ impl SampleStore {
     /// those its kind reads before it; a series with none keeps only its latest.
     pub fn delete_before_each(&mut self, cutoffs: &HashMap<SourceId, Timestamp>) {
         for (source, series) in &mut self.series {
+            match cutoffs.get(source) {
+                Some(cutoff) => series.current.retain(|current| current.until.is_none_or(|until| until > *cutoff)),
+                None => {
+                    let keep_from = series.current.len().saturating_sub(1);
+                    series.current.drain(..keep_from);
+                }
+            }
             let beyond = edge_samples(series.sample_kind);
             let points = &mut series.points;
             if points.is_empty() {
@@ -245,6 +287,8 @@ struct Series {
     kind: SourceKind,
     sample_kind: SampleKind,
     points: Vec<Sample>,
+    /// For a held series, when reads found its latest value current.
+    current: Vec<Current>,
 }
 
 impl Series {

@@ -251,9 +251,13 @@ impl Tracker {
     /// still needs are dropped.
     pub(crate) fn apply(&mut self, response: ReadoutResponse) {
         let readout = response.id;
+        let current = response.current_over();
         let mut outcomes: HashMap<_, _> = response.into_outcomes().collect();
 
         self.store(&mut outcomes);
+        if let Some(current) = current {
+            self.mark_current(&outcomes, current);
+        }
         if self.should_announce(self.announce.readouts) {
             let outcomes = Arc::new(outcomes);
             self.subscribers
@@ -313,6 +317,17 @@ impl Tracker {
             {
                 *outcome =
                     Observation::Failed(Failure::Provider(ProviderError::Invalid(why.to_owned())));
+            }
+        }
+    }
+
+    /// Record that each source the read answered with samples, or with
+    /// nothing new, held a current value over `current`. One whose samples
+    /// were refused did not.
+    fn mark_current(&mut self, outcomes: &HashMap<SourceId, Observation>, current: Current) {
+        for (&source, outcome) in outcomes {
+            if matches!(outcome, Observation::Samples(_) | Observation::Unchanged) {
+                self.sample_store.mark_current(source, current);
             }
         }
     }

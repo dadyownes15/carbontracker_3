@@ -12,7 +12,7 @@ use crate::domain::asks::{Asked, Asks, GateState};
 use crate::domain::gate::{Answer, Asker, Effect, Gate, Returned};
 use crate::domain::reading::{Cooldown, Failure, UnreadyActions};
 use crate::domain::session::RequestId;
-use crate::domain::{Observation, ProviderError, ProviderId, ReadoutId, ReadoutResponse, SourceId, Timestamp};
+use crate::domain::{Current, Observation, ProviderError, ProviderId, ReadoutId, ReadoutResponse, SourceId, Timestamp};
 use crate::ports::outbound::{Provider, ProviderResponse, Reading};
 
 /// What a worker sends back: what the read came back with, or the panic
@@ -51,6 +51,8 @@ pub(crate) struct Reader {
     asks: Asks,
     /// Who sent each request not yet answered.
     askers: HashMap<RequestId, Asker>,
+    /// How long each read may take.
+    timeout: Duration,
     /// When the watchdog next asks it.
     watchdog_at: Option<Instant>,
     /// The watchdog came due while the provider was unready: it asks as
@@ -76,9 +78,24 @@ impl Reader {
             gate: Gate::new(cooldown, policy, timeout),
             asks: if cooldown == Cooldown::Never { Asks::never() } else { Asks::default() },
             askers: HashMap::new(),
+            timeout,
             watchdog_at: None,
             watchdog_due: false,
         }
+    }
+
+    /// The values a read that started at `started` found stay current until
+    /// the next read has had time to land: the watchdog's period, which is
+    /// never inside the cooldown, and the timeout. `None` for a provider
+    /// never read again.
+    fn current_from(&self, started: Timestamp, interval: Duration) -> Current {
+        let until = match self.gate.cooldown() {
+            Cooldown::After(_) => chrono::TimeDelta::from_std(self.watchdog_period(interval) + self.timeout)
+                .ok()
+                .and_then(|span| started.checked_add_signed(span)),
+            Cooldown::Never => None,
+        };
+        Current { from: started, until }
     }
 
     /// How long the watchdog leaves it unasked: `readout_interval`, and never
@@ -325,6 +342,19 @@ impl Readers {
                     }
                     #[cfg(feature = "replay")]
                     let logged = logged_answer(request, &answer);
+                    // A read that answered with samples, or with nothing new,
+                    // found the values current from when it started.
+                    let current = match &answer {
+                        Answer::Read(observations)
+                            if observations.iter().any(|(_, observation)| {
+                                matches!(observation, Observation::Samples(_) | Observation::Unchanged)
+                            }) =>
+                        {
+                            let started = reader.asks.started_at(request).unwrap_or(wall);
+                            Some(reader.current_from(started, self.interval))
+                        }
+                        _ => None,
+                    };
                     let observations: Vec<(SourceId, Observation)> = match answer {
                         Answer::Read(observations) => observations,
                         Answer::Skipped(skip) => {
@@ -337,7 +367,11 @@ impl Readers {
                             .collect(),
                         Answer::Done => Vec::new(),
                     };
-                    landed.push(response_of(request, observations));
+                    let response = response_of(request, observations);
+                    landed.push(match current {
+                        Some(current) => response.current(current),
+                        None => response,
+                    });
                     #[cfg(feature = "replay")]
                     self.log.push(logged);
                 }
@@ -643,6 +677,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2, "asked at 1.1 s, not a period later");
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_finds_its_values_current_until_the_next_read_can_land() {
+        let (mut readers, mut returns, release, _) = hanging(Duration::from_secs(60), Duration::from_secs(1));
+        let t0 = Instant::now();
+        readers.ask(ProviderId(1), stamp(0), t0, stamp(0));
+        release.send(()).unwrap();
+        let read = returns.blocking_recv().expect("the read returns");
+        let landed = readers.returned(read, after(t0, 300), stamp(300));
+
+        let current = landed.iter().find_map(ReadoutResponse::current_over).expect("the read found its values current");
+        // From when the read started, until the watchdog's next read (never
+        // inside the 60 s cooldown) has had its timeout to land.
+        assert_eq!(current, Current { from: stamp(0), until: Some(stamp(62_000)) });
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_failed_read_finds_nothing_current() {
+        let (mut readers, mut returns) = failing_reader(UnreadyActions::SKIP);
+        let t0 = Instant::now();
+        readers.ask(ProviderId(1), stamp(0), t0, stamp(0));
+        let read = returns.blocking_recv().expect("the read returns");
+        let landed = readers.returned(read, after(t0, 300), stamp(300));
+
+        assert!(!landed.is_empty(), "the failed read answered its request");
+        assert!(landed.iter().all(|response| response.current_over().is_none()));
     }
 
     /// AC/MEAS-22
