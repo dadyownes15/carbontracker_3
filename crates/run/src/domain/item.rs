@@ -38,7 +38,8 @@ pub struct Started {
     pub header: record::Header,
     pub probe: record::Probe,
     pub catalog: CatalogReport,
-    /// The probe candidate serving each source, e.g. `"electricity-maps"`.
+    /// The probe candidate serving each source, e.g. `"electricity-maps"`:
+    /// every source of the catalog has one.
     pub served_by: HashMap<SourceId, &'static str>,
     /// How soon each source can be read again, as its provider declares.
     pub cooldowns: HashMap<SourceId, Cooldown>,
@@ -52,7 +53,9 @@ pub struct Started {
 /// What the run's forecast is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForecastSource {
-    pub location: GridLocation,
+    /// The grid forecast; `None` when it isn't known, as for a stated figure
+    /// with no location.
+    pub location: Option<GridLocation>,
     pub horizon: Duration,
     pub fidelity: Fidelity,
     /// The probe candidate behind it, e.g. `"projection"`.

@@ -160,7 +160,7 @@ impl Live {
             Msg::Probing(name) => self.set(name, Status::Probing),
             Msg::Decided(name, verdict) => {
                 let status = match verdict {
-                    Verdict::Serving(_) => Status::Serving,
+                    Verdict::Serving(_) | Verdict::Located(_) | Verdict::Forecasting { .. } => Status::Serving,
                     Verdict::Declined(reason) => Status::Declined(reason),
                     Verdict::Covered => Status::Standby,
                     Verdict::NotWanted => Status::NotAsked,
@@ -294,7 +294,7 @@ impl Live {
 
     fn location_line(&self) -> KindLine {
         let place = self.intensity_source().and_then(|source| match &source.description {
-            SourceDescription::Intensity { location, .. } => Some(presentation::grid(location)),
+            SourceDescription::Intensity { location, .. } => Some(presentation::intensity_grid(location.as_ref())),
             SourceDescription::Power { .. } => None,
         });
         // The serving candidate behind no source is the location's.
@@ -331,7 +331,7 @@ impl Live {
             None => "…".to_owned(),
         };
         let SourceDescription::Intensity { location, fidelity } = &source.description else { return Self::none("intensity") };
-        let by = presentation::provided(presentation::intensity_what(location, *fidelity), Some(source.served_by));
+        let by = presentation::provided(presentation::intensity_what(location.as_ref(), *fidelity), Some(source.served_by));
         KindLine { label: "intensity", value, how: Some(How::of(*fidelity)), by, failure }
     }
 
@@ -470,7 +470,7 @@ pub(crate) mod tests {
         Source {
             id: id(provider),
             description: SourceDescription::Intensity {
-                location: GridLocation::Zone { zone_id: "DK-DK2".into() },
+                location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
                 fidelity,
             },
             served_by: by,
@@ -479,7 +479,7 @@ pub(crate) mod tests {
 
     pub(crate) fn forecast() -> ForecastSource {
         ForecastSource {
-            location: GridLocation::Zone { zone_id: "DK-DK2".into() },
+            location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
             horizon: Duration::from_secs(24 * 3600),
             fidelity: Fidelity::Modelled,
             served_by: "projection",
@@ -501,8 +501,8 @@ pub(crate) mod tests {
     /// A probed machine: rapl and nvml power, live intensity, a projected forecast.
     pub(crate) fn probed() -> Live {
         let mut live = Live::new(1.5);
-        live.apply(Msg::Decided("rapl", Verdict::Serving(vec!["cpu".into()])));
-        live.apply(Msg::Decided("nvml", Verdict::Serving(vec!["gpu".into()])));
+        live.apply(Msg::Decided("rapl", Verdict::Serving(vec![SourceId::new(ProviderId(1), 0)])));
+        live.apply(Msg::Decided("nvml", Verdict::Serving(vec![SourceId::new(ProviderId(2), 0)])));
         live.apply(Msg::Decided("powermetrics", Verdict::Declined("macOS only".into())));
         live.apply(Msg::Decided("ip-geolocation", Verdict::Serving(vec![])));
         live.apply(Msg::Decided("electricity-maps", Verdict::Serving(vec![])));
@@ -678,7 +678,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stated_location_names_no_provider() {
         let mut live = Live::new(1.0);
-        live.apply(Msg::Decided("stated-location", Verdict::Serving(vec!["DK-DK2".into()])));
+        live.apply(Msg::Decided("stated-location", Verdict::Located(carbontracker_providers::Location::Stated(GridLocation::Zone { zone_id: "DK-DK2".into() }))));
         live.apply(Msg::Started { sources: vec![intensity(3, "energinet", Fidelity::Measured)], forecast: Some(forecast()) });
         let lines = live.lines();
         let location = lines.iter().find(|line| line.label == "location").unwrap();

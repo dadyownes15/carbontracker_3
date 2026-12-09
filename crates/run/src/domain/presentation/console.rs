@@ -9,7 +9,7 @@ use std::time::Duration;
 use carbontracker::{CatalogReport, Fidelity, GridLocation, PowerDomain, SessionReport, SourceDescription, SourceId, Usage};
 use carbontracker_providers::{national_average, Location, WORLD_AVERAGE_G_CO2_PER_KWH};
 
-use super::{caveat, clock, equivalents, grid, significant};
+use super::{caveat, clock, equivalents, grid, intensity_grid, significant};
 use crate::domain::item::{ForecastSource, Outcome};
 
 /// How a value is obtained, best first.
@@ -101,7 +101,7 @@ pub fn source_lines(
             lines.push(SourceLine {
                 kind: "intensity",
                 how: Some(How::of(*fidelity)),
-                what: intensity_what(location, *fidelity),
+                what: intensity_what(location.as_ref(), *fidelity),
                 provider: Some(served_by.get(id).copied().unwrap_or("unknown").to_owned()),
             });
         }
@@ -193,26 +193,26 @@ pub fn power_what(parts: &[PowerPart], watts: bool) -> String {
 
 /// An intensity source: where it reads, the given value, or the average it
 /// falls back to with its figure.
-pub fn intensity_what(location: &GridLocation, fidelity: Fidelity) -> String {
+pub fn intensity_what(location: Option<&GridLocation>, fidelity: Fidelity) -> String {
     match (fidelity, location) {
         (Fidelity::Stated, _) => "the given value".to_owned(),
-        (Fidelity::Measured, _) => grid(location),
-        (_, GridLocation::Global) => format!("world average, {WORLD_AVERAGE_G_CO2_PER_KWH} gCO2eq/kWh"),
-        (_, GridLocation::Country { country_code }) => {
+        (Fidelity::Measured, _) => intensity_grid(location),
+        (_, Some(GridLocation::Global) | None) => format!("world average, {WORLD_AVERAGE_G_CO2_PER_KWH} gCO2eq/kWh"),
+        (_, Some(GridLocation::Country { country_code })) => {
             let country = country_code.to_uppercase();
             match national_average(&country) {
                 Some(figure) => format!("national average for {country}, {figure:.0} gCO2eq/kWh"),
                 None => format!("national average for {country}"),
             }
         }
-        (_, location) => grid(location),
+        (_, Some(location)) => grid(location),
     }
 }
 
 /// The forecast: published, or projecting the current or given value.
 pub fn forecast_what(forecast: &ForecastSource) -> String {
     match forecast.fidelity {
-        Fidelity::Measured => grid(&forecast.location),
+        Fidelity::Measured => intensity_grid(forecast.location.as_ref()),
         Fidelity::Stated => "projects the given value".to_owned(),
         Fidelity::Modelled | Fidelity::Assumed => "projects the current intensity".to_owned(),
     }
@@ -222,7 +222,7 @@ pub fn forecast_what(forecast: &ForecastSource) -> String {
 pub fn part(description: &SourceDescription) -> String {
     match description {
         SourceDescription::Power { domain: power, .. } => super::domain(*power),
-        SourceDescription::Intensity { location, .. } => grid(location),
+        SourceDescription::Intensity { location, .. } => intensity_grid(location.as_ref()),
     }
 }
 
@@ -427,7 +427,9 @@ fn grid_list(report: &SessionReport) -> Vec<(String, String)> {
     intensities
         .into_iter()
         .filter_map(|(_, description)| match description {
-            SourceDescription::Intensity { location, fidelity } => Some((grid(location), fidelity.to_string())),
+            SourceDescription::Intensity { location, fidelity } => {
+                Some((intensity_grid(location.as_ref()), fidelity.to_string()))
+            }
             SourceDescription::Power { .. } => None,
         })
         .collect()
@@ -592,9 +594,9 @@ mod tests {
 
     fn dk2() -> SourceDescription {
         SourceDescription::Intensity {
-            location: GridLocation::Zone {
+            location: Some(GridLocation::Zone {
                 zone_id: "DK-DK2".to_owned(),
-            },
+            }),
             fidelity: Fidelity::Measured,
         }
     }
@@ -633,9 +635,9 @@ mod tests {
         let id = |slot| SourceId::new(ProviderId(1), slot);
         let served_by = HashMap::from([(id(0), "ioreport"), (id(1), "ioreport"), (id(2), "nvml"), (id(3), "electricity-maps")]);
         let forecast = ForecastSource {
-            location: GridLocation::Zone {
+            location: Some(GridLocation::Zone {
                 zone_id: "DK-DK2".to_owned(),
-            },
+            }),
             horizon: Duration::from_secs(24 * 3600),
             fidelity: Fidelity::Modelled,
             served_by: "projection",
@@ -666,7 +668,7 @@ mod tests {
         let intensity = |location, fidelity| SourceDescription::Intensity { location, fidelity };
         let dk = GridLocation::Country { country_code: "DK".to_owned() };
         let forecast = |fidelity, served_by| ForecastSource {
-            location: GridLocation::Global,
+            location: Some(GridLocation::Global),
             horizon: Duration::from_secs(24 * 3600),
             fidelity,
             served_by,
@@ -677,7 +679,7 @@ mod tests {
         };
         let national = carbontracker_providers::national_average("DK").unwrap();
         assert_eq!(
-            lines(intensity(dk, Fidelity::Modelled), "country-average", forecast(Fidelity::Modelled, "projection")),
+            lines(intensity(Some(dk), Fidelity::Modelled), "country-average", forecast(Fidelity::Modelled, "projection")),
             [
                 "power      fallback   cpu (generic-cpu)".to_owned(),
                 format!("intensity  fallback   national average for DK, {national:.0} gCO2eq/kWh (country-average)"),
@@ -685,11 +687,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            lines(intensity(GridLocation::Global, Fidelity::Assumed), "global-average", forecast(Fidelity::Assumed, "projection"))[1],
+            lines(intensity(Some(GridLocation::Global), Fidelity::Assumed), "global-average", forecast(Fidelity::Assumed, "projection"))[1],
             "intensity  fallback   world average, 475 gCO2eq/kWh (global-average)"
         );
         assert_eq!(
-            lines(intensity(GridLocation::Global, Fidelity::Stated), "static", forecast(Fidelity::Stated, "static"))[1..],
+            lines(intensity(None, Fidelity::Stated), "static", forecast(Fidelity::Stated, "static"))[1..],
             ["intensity  stated     the given value (static)", "forecast   stated     projects the given value (static)"]
         );
     }
@@ -814,7 +816,7 @@ mod tests {
     #[test]
     fn a_modelled_cpu_and_a_world_average_nobody_asked_for_are_each_named() {
         let world = SourceDescription::Intensity {
-            location: GridLocation::Global,
+            location: Some(GridLocation::Global),
             fidelity: Fidelity::Assumed,
         };
         let cpu = power("Intel Xeon", PowerDomain::Cpu, Fidelity::Modelled);

@@ -144,7 +144,8 @@ impl ConsoleSink {
     }
 
     /// `warning` without the sources the user asked for; `None` when every
-    /// source in it was asked for.
+    /// source in it was asked for. Only the world-average grid can be: an
+    /// estimate the user stated a location for.
     fn without_asked(&self, warning: &ReportWarning) -> Option<ReportWarning> {
         let ReportWarning::Estimated { sources } = warning else {
             return Some(warning.clone());
@@ -152,14 +153,10 @@ impl ConsoleSink {
         if !self.global {
             return Some(warning.clone());
         }
-        // The engine labels an intensity source by its description.
-        let world: Vec<String> = self
-            .sources
-            .values()
-            .filter(|source| matches!(source, SourceDescription::Intensity { location: GridLocation::Global, .. }))
-            .map(ToString::to_string)
-            .collect();
-        let sources: Vec<String> = sources.iter().filter(|source| !world.contains(source)).cloned().collect();
+        let world = |id: &SourceId| {
+            matches!(self.sources.get(id), Some(SourceDescription::Intensity { location: Some(GridLocation::Global), .. }))
+        };
+        let sources: Vec<SourceId> = sources.iter().copied().filter(|id| !world(id)).collect();
         (!sources.is_empty()).then_some(ReportWarning::Estimated { sources })
     }
 
@@ -207,7 +204,7 @@ impl Sink for ConsoleSink {
             self.say("gathering sources…")?;
         }
         if self.everything() {
-            self.log(&step.to_string())?;
+            self.log(&presentation::probe_step(step))?;
         }
         Ok(())
     }
@@ -290,8 +287,9 @@ impl Sink for ConsoleSink {
                 let warnings: Vec<_> =
                     report.warnings.iter().filter_map(|warning| self.without_asked(warning)).collect();
                 for warning in warnings {
-                    self.warned.insert(warning.to_string());
-                    let text = presentation::span_warning(&report.span_name, &warning.to_string());
+                    let warning = presentation::report_warning(&warning, &report.sources, &report.intensities);
+                    self.warned.insert(warning.clone());
+                    let text = presentation::span_warning(&report.span_name, &warning);
                     if self.span_warnings.insert(text.clone()) {
                         self.warning(&text)?;
                     }
@@ -302,8 +300,11 @@ impl Sink for ConsoleSink {
                 let warnings: Vec<_> =
                     report.warnings.iter().filter_map(|warning| self.without_asked(warning)).collect();
                 // A warning already printed for a span is not printed again.
-                let fresh: Vec<String> =
-                    warnings.iter().map(ToString::to_string).filter(|text| !self.warned.contains(text)).collect();
+                let fresh: Vec<String> = warnings
+                    .iter()
+                    .map(|warning| presentation::report_warning(warning, &report.sources, &report.intensities))
+                    .filter(|text| !self.warned.contains(text))
+                    .collect();
                 for text in fresh {
                     self.warning(&text)?;
                 }

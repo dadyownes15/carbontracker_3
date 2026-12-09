@@ -86,7 +86,7 @@ fn catalog() -> SourceCatalog {
             (
                 grid(),
                 SourceDescription::Intensity {
-                    location: GridLocation::Global,
+                    location: Some(GridLocation::Global),
                     fidelity: Fidelity::Stated,
                 },
             ),

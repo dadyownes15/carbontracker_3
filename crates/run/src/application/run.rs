@@ -164,7 +164,7 @@ fn begin(
 
     let (sources, forecaster) = Resolution::resolve(resolution);
     let forecast = ForecastSource {
-        location: forecaster.location().clone(),
+        location: forecaster.location().cloned(),
         horizon: forecaster.horizon(),
         fidelity: forecaster.fidelity(),
         served_by: forecaster.served_by(),

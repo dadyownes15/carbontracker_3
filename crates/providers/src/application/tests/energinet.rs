@@ -99,7 +99,7 @@ async fn requests(server: &MockServer) -> Vec<Request> {
 
 fn description(area: &str) -> SourceDescription {
     SourceDescription::Intensity {
-        location: GridLocation::Zone { zone_id: format!("DK-{area}") },
+        location: Some(GridLocation::Zone { zone_id: format!("DK-{area}") }),
         fidelity: Fidelity::Measured,
     }
 }

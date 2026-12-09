@@ -67,8 +67,8 @@ impl Sink for JsonlSink {
         }
         self.write(None, Line::Run(started.header.clone()))?;
         self.write(None, Line::Probe(started.probe.clone()))?;
-        let catalog = self.encoder.catalog(&started.catalog);
-        self.write(None, catalog)
+        let catalog = self.encoder.catalog(&started.catalog, &started.served_by);
+        self.write(None, catalog.map_err(|missing| io::Error::new(io::ErrorKind::InvalidData, missing))?)
     }
 
     fn event(&mut self, event: &TrackerEvent) -> io::Result<()> {

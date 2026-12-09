@@ -63,17 +63,17 @@ fn verdict(resolution: &Resolution, name: &str) -> Option<Verdict> {
 }
 
 fn serving(resolution: &Resolution, name: &str) -> bool {
-    matches!(verdict(resolution, name), Some(Verdict::Serving(_)))
+    matches!(verdict(resolution, name), Some(Verdict::Serving(_) | Verdict::Located(_) | Verdict::Forecasting { .. }))
 }
 
 fn grid_location(resolution: &Resolution) -> GridLocation {
     resolution
         .sources()
         .find_map(|(_, source)| match source {
-            SourceDescription::Intensity { location, .. } => Some(location.clone()),
+            SourceDescription::Intensity { location, .. } => location.clone(),
             SourceDescription::Power { .. } => None,
         })
-        .expect("the grid source resolved")
+        .expect("the grid source resolved, with its grid")
 }
 
 /// The forecast, as it stands now.
@@ -93,7 +93,7 @@ async fn free_key_bills_its_zone_live() {
     let zone_id = free_zone();
     let resolution = probe(zone(&zone_id), key("CARBONTRACKER_EM_FREE_KEY")).await;
 
-    assert!(serving(&resolution, "electricity-maps"), "electricity-maps should serve {zone_id}: {resolution}");
+    assert!(serving(&resolution, "electricity-maps"), "electricity-maps should serve {zone_id}: {:?}", resolution.candidates());
     assert_eq!(verdict(&resolution, "country-average"), Some(Verdict::Covered));
     assert_eq!(verdict(&resolution, "global-average"), Some(Verdict::Covered));
     assert_eq!(grid_location(&resolution), zone(&zone_id));
@@ -133,9 +133,9 @@ async fn free_key_refused_a_sub_zone_bills_the_country_zone_live() {
     let sub_zone = std::env::var("CARBONTRACKER_EM_FREE_SUB_ZONE").unwrap_or_else(|_| "DK-DK2".to_owned());
     let resolution = probe(zone(&sub_zone), key("CARBONTRACKER_EM_FREE_KEY")).await;
 
-    assert!(serving(&resolution, "electricity-maps"), "{resolution}");
+    assert!(serving(&resolution, "electricity-maps"), "{:?}", resolution.candidates());
     assert_eq!(grid_location(&resolution), zone(&country));
-    assert!(serving(&resolution, "projection"), "a free plan has no forecast: {resolution}");
+    assert!(serving(&resolution, "projection"), "a free plan has no forecast: {:?}", resolution.candidates());
 }
 
 /// Coordinates in a split country give its sub-zone, not the aggregate.
@@ -147,7 +147,7 @@ async fn paid_key_resolves_coordinates_to_their_sub_zone() {
     let copenhagen = GridLocation::Coordinates { latitude: 55.6759, longitude: 12.5655 };
     let resolution = probe(copenhagen, key("CARBONTRACKER_EM_PAID_KEY")).await;
 
-    assert!(serving(&resolution, "electricity-maps"), "{resolution}");
+    assert!(serving(&resolution, "electricity-maps"), "{:?}", resolution.candidates());
     assert_eq!(grid_location(&resolution), zone("DK-DK2"));
 }
 
@@ -159,11 +159,11 @@ async fn paid_key_resolves_coordinates_to_their_sub_zone() {
 async fn paid_key_forecasts_the_zone_it_bills() {
     let resolution = probe(zone("DK-DK2"), key("CARBONTRACKER_EM_PAID_KEY")).await;
 
-    assert!(serving(&resolution, "electricity-maps-forecast"), "{resolution}");
+    assert!(serving(&resolution, "electricity-maps-forecast"), "{:?}", resolution.candidates());
     assert_eq!(verdict(&resolution, "projection"), Some(Verdict::Covered));
     let billed = grid_location(&resolution);
     let (_, forecaster) = resolution.resolve();
-    assert_eq!(forecaster.location(), &billed);
+    assert_eq!(forecaster.location(), Some(&billed));
 
     let forecast = forecast(&forecaster).await.expect("the forecast resolves");
     assert!(!forecast.curve.is_empty());

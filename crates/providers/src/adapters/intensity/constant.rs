@@ -1,22 +1,15 @@
 //! Fixed intensities: stated, or the world average.
 
-use carbontracker::{Fidelity, GridLocation, ProviderId, SourceDescription, SourceId};
+use carbontracker::{ProviderId, SourceDescription, SourceId};
 
 use crate::adapters::constant::StaticProvider;
 use crate::ports::Outcome;
 
-pub(crate) fn constant_intensity(
-    id: ProviderId,
-    g_per_kwh: f64,
-    location: GridLocation,
-    fidelity: Fidelity,
-) -> Outcome {
+/// `g_per_kwh` at every readout, as source 0 of provider `id`, which
+/// `description` describes.
+pub(crate) fn constant_intensity(id: ProviderId, g_per_kwh: f64, description: SourceDescription) -> Outcome {
     let sid = SourceId::new(id, 0);
-    Outcome::single(
-        sid,
-        SourceDescription::Intensity { location, fidelity },
-        StaticProvider::new([(sid, g_per_kwh)]),
-    )
+    Outcome::single(sid, description, StaticProvider::new([(sid, g_per_kwh)]))
 }
 
 /// The world-average grid intensity, in gCO2eq/kWh.

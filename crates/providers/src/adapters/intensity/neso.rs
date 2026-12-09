@@ -301,7 +301,7 @@ pub(crate) async fn probe_neso(id: ProviderId, api: Api, location: Option<&Locat
         last: None,
     };
     let description = SourceDescription::Intensity {
-        location: GridLocation::Zone { zone_id: target.zone() },
+        location: Some(GridLocation::Zone { zone_id: target.zone() }),
         fidelity: Fidelity::Measured,
     };
     Ok((Outcome::single(sid, description, provider), g_per_kwh))

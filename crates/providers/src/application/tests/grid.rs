@@ -65,7 +65,7 @@ fn verdict(resolution: &Resolution, name: &str) -> Verdict {
         .iter()
         .find(|outcome| outcome.name == name)
         .map(|outcome| outcome.verdict.clone())
-        .unwrap_or_else(|| panic!("{name} is recorded: {resolution}"))
+        .unwrap_or_else(|| panic!("{name} is recorded: {:?}", resolution.candidates()))
 }
 
 /// The reason `name` declined; panics if it did not.
@@ -77,7 +77,7 @@ fn declined(resolution: &Resolution, name: &str) -> String {
 }
 
 fn serving(resolution: &Resolution, name: &str) -> bool {
-    matches!(verdict(resolution, name), Verdict::Serving(_))
+    matches!(verdict(resolution, name), Verdict::Serving(_) | Verdict::Located(_) | Verdict::Forecasting { .. })
 }
 
 /// The single intensity, and the forecast; panics on two intensities.
@@ -97,9 +97,9 @@ fn country(code: &str) -> GridLocation {
     GridLocation::Country { country_code: code.to_owned() }
 }
 
-fn location_of(description: &SourceDescription) -> &GridLocation {
+fn location_of(description: &SourceDescription) -> Option<&GridLocation> {
     match description {
-        SourceDescription::Intensity { location, .. } => location,
+        SourceDescription::Intensity { location, .. } => location.as_ref(),
         SourceDescription::Power { .. } => panic!("not a grid source"),
     }
 }
@@ -177,8 +177,8 @@ async fn no_config_with_a_key_bills_and_forecasts_the_estimated_zone() {
     assert_eq!(verdict(&resolution, "projection"), Verdict::Covered);
 
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: zone("DK-DK2"), fidelity: Fidelity::Measured });
-    assert_eq!((forecast.location(), forecast.fidelity()), (&zone("DK-DK2"), Fidelity::Measured));
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK-DK2")), fidelity: Fidelity::Measured });
+    assert_eq!((forecast.location(), forecast.fidelity()), (Some(&zone("DK-DK2")), Fidelity::Measured));
     // The answer reaches less far than the configured day.
     assert!(forecast.horizon() < GridConfig::default().forecast_horizon, "{:?}", forecast.horizon());
 
@@ -198,11 +198,13 @@ async fn no_config_and_no_key_bills_the_estimated_country_average() {
     assert_eq!(declined(&resolution, "electricity-maps"), "no Electricity Maps key");
     assert!(serving(&resolution, "country-average"));
     assert_eq!(declined(&resolution, "electricity-maps-forecast"), "no Electricity Maps key");
-    assert_eq!(verdict(&resolution, "projection"), Verdict::Serving(vec!["modelled forecast for DK, 24 h".to_owned()]));
+    let day = Duration::from_secs(24 * 3600);
+    let projecting = Verdict::Forecasting { location: Some(country("DK")), fidelity: Fidelity::Modelled, horizon: day };
+    assert_eq!(verdict(&resolution, "projection"), projecting);
 
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: country("DK"), fidelity: Fidelity::Modelled });
-    assert_eq!(forecast.location(), &country("DK"), "the projection is on the intensity's grid");
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(country("DK")), fidelity: Fidelity::Modelled });
+    assert_eq!(forecast.location(), Some(&country("DK")), "the projection is on the intensity's grid");
     assert_eq!(requests_to(&server, LATEST_PATH).await + requests_to(&server, FORECAST_PATH).await, 0);
 }
 
@@ -239,11 +241,72 @@ async fn a_stated_global_or_pinned_intensity_touches_no_network() {
         let resolution = probe(&server, config).await;
 
         assert_eq!(verdict(&resolution, "ip-geolocation"), Verdict::NotWanted);
-        assert!(server.received_requests().await.unwrap().is_empty(), "{resolution}");
+        assert!(server.received_requests().await.unwrap().is_empty(), "{:?}", resolution.candidates());
         let (intensity, forecast) = grid_sources(&resolution);
         assert_eq!(forecast.location(), location_of(&intensity), "the forecast is for the billed grid");
         assert_eq!(forecast.fidelity(), fidelity);
     }
+}
+
+/// A stated figure knows the grid only if it was stated too: with no
+/// location, neither the intensity nor its forecast has one.
+/// AC/PROV-54
+#[tokio::test]
+async fn a_stated_intensity_describes_only_the_grid_it_was_given() {
+    for (location, expected) in [(None, None), (Some(country("DK")), Some(country("DK")))] {
+        let mut stated = config(location, false);
+        stated.pinned.intensity = Some(GramsCo2ePerKwh::new(120.0).unwrap());
+        let server = MockServer::start().await;
+        let resolution = probe(&server, stated).await;
+
+        let (intensity, forecaster) = grid_sources(&resolution);
+        let described = SourceDescription::Intensity { location: expected.clone(), fidelity: Fidelity::Stated };
+        assert_eq!(intensity, described);
+        assert_eq!(forecaster.location(), expected.as_ref());
+        let report = forecast(&forecaster).await.expect("a flat curve");
+        assert_eq!(report.location, expected);
+    }
+}
+
+/// The world average's own figure, stated with no location, is still a
+/// stated figure and never the assumed world average.
+/// AC/PROV-18 AC/PROV-54
+#[tokio::test]
+async fn a_stated_intensity_s_forecast_is_never_assumed() {
+    for figure in [120.0, WORLD_AVERAGE_G_CO2_PER_KWH] {
+        let mut stated = config(None, false);
+        stated.pinned.intensity = Some(GramsCo2ePerKwh::new(figure).unwrap());
+        let server = MockServer::start().await;
+        let (intensity, forecast) = grid_sources(&probe(&server, stated).await);
+        assert_eq!(intensity.fidelity(), Fidelity::Stated);
+        assert_eq!((forecast.location(), forecast.fidelity()), (None, Fidelity::Stated));
+    }
+}
+
+/// A serving candidate's verdict is what it serves: a source candidate's
+/// source ids, a location candidate's location, a forecaster's grid,
+/// fidelity and horizon.
+/// AC/PROV-55
+#[tokio::test]
+async fn a_serving_verdict_holds_what_it_serves() {
+    let server = MockServer::start().await;
+    serve_ipinfo(&server).await;
+    let resolution = probe(&server, config(None, false)).await;
+
+    let (intensity, _) = grid_sources(&resolution);
+    let id = resolution.sources().find(|(_, source)| **source == intensity).map(|(id, _)| id).unwrap();
+    assert_eq!(verdict(&resolution, "country-average"), Verdict::Serving(vec![id]));
+    let Verdict::Located(Location::Estimated(estimate)) = verdict(&resolution, "ip-geolocation") else {
+        panic!("ip-geolocation located the host: {:?}", resolution.candidates());
+    };
+    assert_eq!(estimate.country.as_str(), "DK");
+    assert!(matches!(
+        verdict(&resolution, "projection"),
+        Verdict::Forecasting { location: Some(ref location), fidelity: Fidelity::Modelled, .. } if *location == country("DK")
+    ));
+
+    let stated = probe(&server, config(Some(zone("DK-DK2")), false)).await;
+    assert_eq!(verdict(&stated, "stated-location"), Verdict::Located(Location::Stated(zone("DK-DK2"))));
 }
 
 /// AC/PROV-6 AC/PROV-7 AC/PROV-9 AC/PROV-46 AC/PROV-53
@@ -268,7 +331,7 @@ async fn an_ip_service_that_is_slow_failing_or_countryless_falls_to_the_global_a
         assert!(serving(&resolution, "projection"));
 
         let (intensity, _) = grid_sources(&resolution);
-        assert_eq!(intensity, SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Assumed });
+        assert_eq!(intensity, SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed });
         let mut global = resolution.providers.remove(&GLOBAL_AVERAGE).expect("the global average serves");
         let read = global.read().unwrap();
         assert!(
@@ -290,9 +353,9 @@ async fn coordinates_no_source_covers_fall_to_the_global_average_without_a_reque
         declined(&resolution, candidate);
     }
     assert!(serving(&resolution, "global-average"));
-    assert!(server.received_requests().await.unwrap().is_empty(), "{resolution}");
+    assert!(server.received_requests().await.unwrap().is_empty(), "{:?}", resolution.candidates());
     let (intensity, _) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Assumed });
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed });
 }
 
 /// AC/PROV-7 AC/PROV-8 AC/PROV-53
@@ -331,11 +394,11 @@ async fn a_key_refused_the_precise_zone_falls_back_to_the_country_zone() {
 
     let resolution = probe(&server, config(None, true)).await;
 
-    assert!(serving(&resolution, "electricity-maps"), "{resolution}");
-    assert!(serving(&resolution, "electricity-maps-forecast"), "{resolution}");
+    assert!(serving(&resolution, "electricity-maps"), "{:?}", resolution.candidates());
+    assert!(serving(&resolution, "electricity-maps-forecast"), "{:?}", resolution.candidates());
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: zone("DK"), fidelity: Fidelity::Measured });
-    assert_eq!(forecast.location(), &zone("DK"));
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK")), fidelity: Fidelity::Measured });
+    assert_eq!(forecast.location(), Some(&zone("DK")));
 }
 
 /// AC/PROV-8
@@ -352,7 +415,7 @@ async fn a_key_without_forecast_access_gets_the_projection() {
     assert!(declined(&resolution, "electricity-maps-forecast").contains("403"));
     assert!(serving(&resolution, "projection"));
     let (_, forecast) = grid_sources(&resolution);
-    assert_eq!(forecast.location(), &zone("DK-DK2"));
+    assert_eq!(forecast.location(), Some(&zone("DK-DK2")));
 }
 
 /// AC/PROV-10
@@ -365,7 +428,7 @@ async fn a_country_without_its_own_zone_falls_to_the_country_average() {
 
     assert!(declined(&resolution, "electricity-maps").contains("404"));
     let (intensity, _) = grid_sources(&resolution);
-    assert_eq!(location_of(&intensity), &country("CL"));
+    assert_eq!(location_of(&intensity), Some(&country("CL")));
     assert_eq!(requests_to(&server, LATEST_PATH).await, 1);
 }
 
@@ -383,7 +446,7 @@ async fn a_forecast_for_another_zone_is_declined() {
     assert!(reason.contains("DK-DK1") && reason.contains("DK-DK2"), "{reason:?}");
     assert!(serving(&resolution, "projection"));
     let (_, forecast) = grid_sources(&resolution);
-    assert_eq!(forecast.location(), &zone("DK-DK2"));
+    assert_eq!(forecast.location(), Some(&zone("DK-DK2")));
 }
 
 /// AC/PROV-10
@@ -394,9 +457,9 @@ async fn a_lowercase_country_reaches_electricity_maps_uppercased() {
 
     let resolution = probe(&server, config(Some(country("dk")), true)).await;
 
-    assert!(serving(&resolution, "electricity-maps"), "{resolution}");
+    assert!(serving(&resolution, "electricity-maps"), "{:?}", resolution.candidates());
     let (intensity, _) = grid_sources(&resolution);
-    assert_eq!(location_of(&intensity), &zone("DK"));
+    assert_eq!(location_of(&intensity), Some(&zone("DK")));
 }
 
 /// AC/PROV-13 AC/PROV-24
@@ -412,7 +475,7 @@ async fn the_forecast_is_served_from_its_cache() {
 
     for _ in 0..2 {
         let report = forecast(&forecaster).await.expect("a forecast resolved");
-        assert_eq!(report.location, zone("DK-DK2"));
+        assert_eq!(report.location, Some(zone("DK-DK2")));
         assert_eq!(report.curve.first().map(|sample| sample.value()), Some(301.0), "the fixture's curve");
     }
     assert_eq!(requests_to(&server, FORECAST_PATH).await, 1, "only the confirming fetch");
@@ -630,10 +693,10 @@ async fn with_no_key_energinet_bills_and_forecasts_the_estimated_danish_grid() {
     assert_eq!(requests_to(&server, super::energy_charts::CO2EQ_PATH).await, 0, "the operator comes before the aggregator");
 
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: zone("DK-DK2"), fidelity: Fidelity::Measured });
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK-DK2")), fidelity: Fidelity::Measured });
     assert_eq!(
         (forecast.location(), forecast.fidelity(), forecast.served_by()),
-        (&zone("DK-DK2"), Fidelity::Measured, "energinet-forecast")
+        (Some(&zone("DK-DK2")), Fidelity::Measured, "energinet-forecast")
     );
     assert!(serving(&resolution, "energinet-forecast"));
     assert_eq!(verdict(&resolution, "projection"), Verdict::Covered);
@@ -697,11 +760,11 @@ async fn great_britain_is_billed_and_forecast_from_neso() {
 
     let resolution = probe(&server, config(Some(zone("GB")), false)).await;
 
-    assert!(serving(&resolution, NESO), "{resolution}");
+    assert!(serving(&resolution, NESO), "{:?}", resolution.candidates());
     assert_eq!(verdict(&resolution, ENERGY_CHARTS), Verdict::Covered);
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(location_of(&intensity), &zone("GB"));
-    assert_eq!((forecast.location(), forecast.served_by()), (&zone("GB"), "neso-forecast"));
+    assert_eq!(location_of(&intensity), Some(&zone("GB")));
+    assert_eq!((forecast.location(), forecast.served_by()), (Some(&zone("GB")), "neso-forecast"));
 }
 
 /// AC/OPEN-24 AC/OPEN-27 AC/OPEN-29
@@ -712,13 +775,13 @@ async fn a_country_only_energy_charts_publishes_is_billed_and_forecast_from_it()
 
     let resolution = probe(&server, config(Some(zone("DE")), false)).await;
 
-    assert!(serving(&resolution, ENERGY_CHARTS), "{resolution}");
+    assert!(serving(&resolution, ENERGY_CHARTS), "{:?}", resolution.candidates());
     assert_eq!(verdict(&resolution, "country-average"), Verdict::Covered);
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: country("DE"), fidelity: Fidelity::Measured });
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(country("DE")), fidelity: Fidelity::Measured });
     assert_eq!(
         (forecast.location(), forecast.fidelity(), forecast.served_by()),
-        (&country("DE"), Fidelity::Measured, "energy-charts-forecast")
+        (Some(&country("DE")), Fidelity::Measured, "energy-charts-forecast")
     );
 }
 
@@ -732,9 +795,9 @@ async fn an_open_source_that_fails_falls_to_the_next() {
     let resolution = probe(&server, config(Some(zone("DK-DK1")), false)).await;
 
     assert!(declined(&resolution, ENERGINET).contains("500"));
-    assert!(serving(&resolution, ENERGY_CHARTS), "{resolution}");
+    assert!(serving(&resolution, ENERGY_CHARTS), "{:?}", resolution.candidates());
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(location_of(&intensity), &country("DK"), "Energy-Charts publishes Denmark as one country");
+    assert_eq!(location_of(&intensity), Some(&country("DK")), "Energy-Charts publishes Denmark as one country");
     assert_eq!(forecast.served_by(), "energy-charts-forecast");
 }
 
@@ -751,6 +814,6 @@ async fn a_failed_open_forecast_holds_the_billed_figure_and_asks_no_other_publis
     assert!(declined(&resolution, "energinet-forecast").contains("500"));
     assert!(serving(&resolution, "projection"));
     let (_, forecast) = grid_sources(&resolution);
-    assert_eq!((forecast.location(), forecast.fidelity()), (&zone("DK-DK2"), Fidelity::Modelled));
+    assert_eq!((forecast.location(), forecast.fidelity()), (Some(&zone("DK-DK2")), Fidelity::Modelled));
     assert_eq!(requests_to(&server, super::energy_charts::CO2EQ_PATH).await, 0);
 }

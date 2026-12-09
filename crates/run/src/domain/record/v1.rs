@@ -128,14 +128,37 @@ pub struct Probe {
     pub candidates: Vec<Candidate>,
 }
 
+/// One probe candidate. A serving candidate also says what it serves: a
+/// power or intensity candidate its `sources`, a location candidate its
+/// `location`, a forecast candidate its `forecast`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
     pub name: String,
     pub verdict: Verdict,
-    /// What a serving candidate serves.
+    /// The source ids a serving power or intensity candidate serves, in the
+    /// order it offered them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub series: Vec<String>,
+    pub sources: Vec<String>,
+    /// Where a serving location candidate found the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    /// What a serving forecast candidate forecasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<Forecast>,
+}
+
+/// What a forecast candidate forecasts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forecast {
+    /// The grid; absent when it isn't known, as for a stated intensity with
+    /// no location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Grid>,
+    pub fidelity: Fidelity,
+    /// How far ahead the curve reaches.
+    pub horizon_s: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,14 +175,16 @@ pub struct Source {
     /// The source id used by other lines, e.g. `"3.0"`.
     pub id: String,
     pub role: Role,
-    /// A display label, e.g. `Apple M2 Pro (cpu)`.
-    pub label: String,
+    /// The probe candidate serving it, e.g. `nvml-energy`.
+    pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<Domain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
+    /// The grid an intensity source measures; absent for power, and for an
+    /// intensity whose provider doesn't know its grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<Grid>,
     /// The unit of the readout samples.
@@ -333,12 +358,12 @@ pub struct Session {
     pub warnings: Vec<Warning>,
 }
 
+/// One intensity source the session was billed against. The catalog says
+/// what it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intensity {
     pub source: String,
-    pub label: String,
-    pub fidelity: Fidelity,
     /// Emissions divided by energy, over the power sources paired with this
     /// source; `None` if they used no energy.
     pub mean_g_per_kwh: Option<f64>,
@@ -354,6 +379,7 @@ pub struct Warning {
     /// the span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<u64>,
+    /// The ids of the sources it concerns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
 }

@@ -93,7 +93,7 @@ async fn a_finer_zone_is_served_as_its_country_from_the_latest_begun_interval() 
     assert_eq!(
         description,
         &SourceDescription::Intensity {
-            location: GridLocation::Country { country_code: "SE".to_owned() },
+            location: Some(GridLocation::Country { country_code: "SE".to_owned() }),
             fidelity: Fidelity::Measured
         },
         "described as the country, not the zone asked for"

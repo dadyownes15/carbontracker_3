@@ -288,7 +288,7 @@ pub(crate) async fn probe_electricity_maps(
         last: None,
     };
     let description =
-        SourceDescription::Intensity { location: GridLocation::Zone { zone_id: zone }, fidelity: Fidelity::Measured };
+        SourceDescription::Intensity { location: Some(GridLocation::Zone { zone_id: zone }), fidelity: Fidelity::Measured };
     Ok((Outcome::single(sid, description, provider), g_per_kwh))
 }
 

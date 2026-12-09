@@ -762,7 +762,7 @@ mod tests {
         descriptions.insert(
             grid(),
             SourceDescription::Intensity {
-                location: GridLocation::Global,
+                location: Some(GridLocation::Global),
                 fidelity: Fidelity::Stated,
             },
         );

@@ -151,7 +151,7 @@ pub(crate) async fn probe_energy_charts(
         last: None,
     };
     let description = SourceDescription::Intensity {
-        location: GridLocation::Country { country_code: country.to_string() },
+        location: Some(GridLocation::Country { country_code: country.to_string() }),
         fidelity: Fidelity::Measured,
     };
     Ok((Outcome::single(source, description, provider), g_per_kwh))
