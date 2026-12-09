@@ -1,6 +1,7 @@
 //! [SampleStore]: stores every sample each source has reported, read as functions of
 //! time with exact `∫f dt` and `∫f·g dt` over any interval.
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::SourceDescription;
 use crate::domain::units::{Grams, Joules};
@@ -81,6 +82,7 @@ impl SampleStore {
                 kind,
                 sample_kind,
                 points: Vec::with_capacity(series_capacity),
+                reads: Vec::new(),
             };
             if map.insert(key, entry).is_some() {
                 return Err(SampleStoreError::DuplicateSourceKey(key));
@@ -170,6 +172,26 @@ impl SampleStore {
         Ok(())
     }
 
+    /// Record that a read landing `at` found `source`'s held value current; it
+    /// stays so for `cooldown`, as no read can say anything new before then.
+    /// Ignored for a series that does not hold: only a held sample is stamped
+    /// when its value began rather than when it was read.
+    pub fn read(&mut self, source: SourceId, at: Timestamp, cooldown: Duration) {
+        if let Some(series) = self.series.get_mut(&source)
+            && series.sample_kind == SampleKind::Held
+        {
+            series.reads.push((at, cooldown));
+        }
+    }
+
+    /// How many reads found `source`'s held value current in `interval`:
+    /// landing inside it, or at most one cooldown before it.
+    pub fn reads_within(&self, source: SourceId, interval: &TimeInterval) -> usize {
+        self.series.get(&source).map_or(0, |series| {
+            series.reads.iter().filter(|&&(at, cooldown)| at < *interval.end() && covers(at, cooldown, interval.start())).count()
+        })
+    }
+
     /// [SampleStore::delete_before_each] with `cutoff` for every series, or
     /// none.
     #[cfg(test)]
@@ -184,6 +206,13 @@ impl SampleStore {
     /// those its kind reads before it; a series with none keeps only its latest.
     pub fn delete_before_each(&mut self, cutoffs: &HashMap<SourceId, Timestamp>) {
         for (source, series) in &mut self.series {
+            match cutoffs.get(source) {
+                Some(cutoff) => series.reads.retain(|&(at, cooldown)| covers(at, cooldown, cutoff)),
+                None => {
+                    let keep_from = series.reads.len().saturating_sub(1);
+                    series.reads.drain(..keep_from);
+                }
+            }
             let beyond = edge_samples(series.sample_kind);
             let points = &mut series.points;
             if points.is_empty() {
@@ -222,6 +251,11 @@ impl SampleStore {
     }
 }
 
+/// Whether `time` is less than one cooldown after a read that landed at `at`.
+fn covers(at: Timestamp, cooldown: Duration, time: &Timestamp) -> bool {
+    chrono::TimeDelta::from_std(cooldown).map_or(true, |cooldown| at + cooldown > *time)
+}
+
 /// How many samples beyond an interval its edges are read from: the one
 /// either side, or for a counter the gap either side, so a counter holds its
 /// edge rate past its ends as other series hold their edge values.
@@ -245,6 +279,9 @@ struct Series {
     kind: SourceKind,
     sample_kind: SampleKind,
     points: Vec<Sample>,
+    /// For a held series, when each read that found its value current landed,
+    /// and the provider's cooldown.
+    reads: Vec<(Timestamp, Duration)>,
 }
 
 impl Series {

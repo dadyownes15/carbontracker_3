@@ -121,7 +121,9 @@ pub fn bill(
 }
 
 /// How many samples `segment`'s source and its intensity have in `[from, to)`,
-/// so adjacent segments count each sample once.
+/// so adjacent segments count each sample once. For the intensity, a read that
+/// found its value current counts too: a held value is stamped when it began,
+/// usually before a short segment, even if it was read during it.
 pub fn count_samples(
     catalog: &SourceCatalog,
     sample_store: &SampleStore,
@@ -130,10 +132,11 @@ pub fn count_samples(
     let Ok(interval) = TimeInterval::new(segment.from, segment.to) else {
         return HashMap::new();
     };
-    std::iter::once(segment.source)
-        .chain(catalog.intensity_of(segment.source))
-        .map(|id| (id, sample_store.samples_within(id, &interval)))
-        .collect()
+    let power = (segment.source, sample_store.samples_within(segment.source, &interval));
+    let intensity = catalog
+        .intensity_of(segment.source)
+        .map(|id| (id, sample_store.samples_within(id, &interval) + sample_store.reads_within(id, &interval)));
+    std::iter::once(power).chain(intensity).collect()
 }
 
 #[cfg(test)]
@@ -365,6 +368,41 @@ mod segment_tests {
         ]);
         let counts = count_samples(&catalog(), &store, &segment(cpu(), 3050, 3250, &[1]));
         assert_eq!(counts, HashMap::from([(cpu(), 2), (dk1(), 1)]));
+    }
+
+    /// The value Energinet published at 09:05, read by the probe at 09:12:09,
+    /// with a 25 s span opening a moment later: 0 s, 429 s and 429.1 s here.
+    fn read_before_the_span() -> SampleStore {
+        store(&[(cpu(), &[(429_100, 5.0), (454_300, 20.0)]), (dk1(), &[(0, 101.0)])])
+    }
+
+    const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_inside_one_cooldown_before_the_segment_counts_for_the_intensity() {
+        let mut store = read_before_the_span();
+        store.read(dk1(), at(429_000), MINUTE);
+        let counts = count_samples(&catalog(), &store, &segment(cpu(), 429_100, 454_300, &[1]));
+        assert_eq!(counts[&dk1()], 1, "read inside its cooldown, so still current");
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_more_than_one_cooldown_before_the_segment_does_not_count() {
+        let mut store = read_before_the_span();
+        store.read(dk1(), at(300_000), MINUTE);
+        let counts = count_samples(&catalog(), &store, &segment(cpu(), 429_100, 454_300, &[1]));
+        assert_eq!(counts[&dk1()], 0);
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_only_counts_for_a_held_series() {
+        let mut store = read_before_the_span();
+        store.read(cpu(), at(430_000), MINUTE);
+        let counts = count_samples(&catalog(), &store, &segment(cpu(), 430_000, 431_000, &[1]));
+        assert_eq!(counts[&cpu()], 0, "a power sample is stamped when it was read");
     }
 
     /// AC/MEAS-78

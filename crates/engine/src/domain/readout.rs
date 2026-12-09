@@ -1,8 +1,10 @@
 //! The request and response of one [readout](ReadoutRequest): a pull from every provider at once.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use super::reading::{Failure, Skip};
+use super::units::Timestamp;
 use super::sample_store::Sample;
 use super::source::SourceId;
 
@@ -48,6 +50,9 @@ pub enum Observation {
 pub struct ReadoutResponse {
     pub id: ReadoutId,
     outcomes: HashMap<SourceId, Observation>,
+    /// When the read that answered it landed, and its provider's cooldown.
+    /// `None` if no read did.
+    pub read: Option<(Timestamp, Duration)>,
 }
 
 impl ReadoutResponse {
@@ -56,6 +61,7 @@ impl ReadoutResponse {
         Self {
             id,
             outcomes: HashMap::new(),
+            read: None,
         }
     }
 
