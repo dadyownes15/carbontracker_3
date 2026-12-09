@@ -71,7 +71,7 @@ fn pinned_sources() -> Sources {
         SourceDescription::Intensity {
             location: Some(GridLocation::Global),
             fidelity: Fidelity::Stated,
-            unit: IntensityUnit::Unstated,
+            unit: IntensityUnit::GramsCo2eq,
         },
     );
     sources

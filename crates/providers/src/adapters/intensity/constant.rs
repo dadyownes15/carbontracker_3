@@ -20,6 +20,6 @@ pub const WORLD_AVERAGE_G_PER_KWH: f64 = 471.0;
 /// What [`WORLD_AVERAGE_G_PER_KWH`] counts.
 pub const WORLD_AVERAGE_UNIT: IntensityUnit = IntensityUnit::GramsCo2eq;
 
-/// A stated figure (`--intensity`, Python `intensity=`) doesn't say what it
-/// counts.
-pub(crate) const STATED_UNIT: IntensityUnit = IntensityUnit::Unstated;
+/// What a stated figure (`--intensity`, Python `intensity=`) is taken to
+/// count: CO2eq, as carbontracker 2 assumed.
+pub(crate) const STATED_UNIT: IntensityUnit = IntensityUnit::GramsCo2eq;

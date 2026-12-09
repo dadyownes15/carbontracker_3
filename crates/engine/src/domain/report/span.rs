@@ -408,7 +408,7 @@ mod tests {
         for id in [dk1, se3] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1), (gpu(), se3)]);

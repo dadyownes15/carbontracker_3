@@ -102,9 +102,8 @@ class CarbonTracker:
             measuring.
         cpu_power: new in 3.0.0. The CPU's draw in watts; the rest is measured.
         gpu_power: new in 3.0.0. The GPU's draw in watts; the rest is measured.
-        intensity: new in 3.0.0. A fixed grid intensity in g/kWh; no network.
-            It does not say what its grams count, so its emissions are
-            printed in g.
+        intensity: new in 3.0.0. A fixed grid intensity in gCO2eq/kWh; no
+            network.
         pue: new in 3.0.0. Power usage effectiveness; 2.4.7's 1.58 by default,
             1 in profiler mode.
         project: new in 3.0.0. The project the run belongs to: parts of
@@ -218,7 +217,7 @@ class CarbonTracker:
         if decimal_precision < 0:
             raise ValueError("decimal_precision cannot be negative")
         if intensity is not None and not intensity > 0:
-            raise ValueError("intensity must be above zero g/kWh")
+            raise ValueError("intensity must be above zero gCO2eq/kWh")
         if api_keys is not None and not (
             isinstance(api_keys, dict) and all(isinstance(v, str) for v in [*api_keys, *api_keys.values()])
         ):

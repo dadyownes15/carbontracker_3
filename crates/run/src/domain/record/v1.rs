@@ -508,9 +508,6 @@ pub enum IntensityUnit {
     /// Grams of CO2 equivalent.
     #[serde(rename = "gCO2eq/kWh")]
     GramsCo2eq,
-    /// A stated figure that didn't say what it counts.
-    #[serde(rename = "g/kWh")]
-    Unstated,
 }
 
 impl IntensityUnit {
@@ -519,7 +516,6 @@ impl IntensityUnit {
         match self {
             Self::GramsCo2 => "gCO2/kWh",
             Self::GramsCo2eq => "gCO2eq/kWh",
-            Self::Unstated => "g/kWh",
         }
     }
 }
@@ -634,8 +630,8 @@ mod tests {
     #[test]
     fn every_intensity_unit() {
         round_trip(&every!(IntensityUnit:
-            GramsCo2 => "gCO2/kWh", GramsCo2eq => "gCO2eq/kWh", Unstated => "g/kWh"));
-        for (unit, name) in [(IntensityUnit::GramsCo2, "gCO2/kWh"), (IntensityUnit::GramsCo2eq, "gCO2eq/kWh"), (IntensityUnit::Unstated, "g/kWh")] {
+            GramsCo2 => "gCO2/kWh", GramsCo2eq => "gCO2eq/kWh"));
+        for (unit, name) in [(IntensityUnit::GramsCo2, "gCO2/kWh"), (IntensityUnit::GramsCo2eq, "gCO2eq/kWh")] {
             assert_eq!(unit.symbol(), name);
         }
     }
@@ -653,7 +649,8 @@ mod tests {
             r#"{"role":"intensity","id":"7.0","provider":"energinet","unit":"W","fidelity":"measured"}"#,
             r#"{"role":"power","id":"3.0","provider":"macmon","device":"M2","domain":"cpu","scope":"device_total","unit":"gCO2/kWh","fidelity":"measured"}"#,
             r#"{"role":"power","id":"3.0","provider":"macmon","device":"M2","domain":"cpu","scope":"device_total","unit":"W","fidelity":"measured","location":{"zone":"DK"}}"#,
-            r#"{"role":"grid","id":"7.0","provider":"energinet","unit":"g/kWh","fidelity":"measured"}"#,
+            r#"{"role":"intensity","id":"7.0","provider":"energinet","unit":"g/kWh","fidelity":"measured"}"#,
+            r#"{"role":"grid","id":"7.0","provider":"energinet","unit":"gCO2/kWh","fidelity":"measured"}"#,
         ] {
             assert!(serde_json::from_str::<Source>(refused).is_err(), "{refused}");
         }

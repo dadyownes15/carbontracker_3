@@ -66,7 +66,7 @@ pub struct Args {
     #[arg(long, global = true, value_name = "WATTS", value_parser = watts, help_heading = "Fixed values (skip probing)")]
     gpu_power: Option<Watts>,
 
-    /// Grid intensity in g/kWh; no network.
+    /// Grid intensity in gCO2eq/kWh; no network.
     #[arg(long, global = true, value_name = "G/KWH", value_parser = intensity, help_heading = "Fixed values (skip probing)")]
     intensity: Option<GramsPerKwh>,
 
@@ -347,7 +347,7 @@ fn watts(text: &str) -> Result<Watts, String> {
 }
 
 fn intensity(text: &str) -> Result<GramsPerKwh, String> {
-    let value: f64 = text.parse().map_err(|_| "expected a number of g/kWh")?;
+    let value: f64 = text.parse().map_err(|_| "expected a number of gCO2eq/kWh")?;
     if value <= 0.0 {
         return Err("expected a number above zero".to_owned());
     }

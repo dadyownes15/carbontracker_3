@@ -575,7 +575,7 @@ fn nothing_found() -> Host {
 fn stated() -> Host {
     Host::new(vec![
         (id(5, 0), "static", power("static", PowerDomain::System, Fidelity::Stated)),
-        (id(12, 0), "static", SourceDescription::Intensity { location: None, fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated }),
+        (id(12, 0), "static", SourceDescription::Intensity { location: None, fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq }),
     ])
 }
 

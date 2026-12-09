@@ -447,9 +447,4 @@ fn every_figure_names_its_intensitys_unit() {
         assert!(electricity_maps.contains(expected), "{expected:?} in {electricity_maps}");
     }
 
-    let stated = printed("static", IntensityUnit::Unstated);
-    for expected in ["grid DK-DK1 150 g/kWh", "1.50 g\n", "Intensity:  150 g/kWh (average)", "Emissions:  1.50 g"] {
-        assert!(stated.contains(expected), "{expected:?} in {stated}");
-    }
-    assert!(!stated.contains("CO2"), "{stated}");
 }

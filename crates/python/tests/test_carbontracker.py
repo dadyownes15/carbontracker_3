@@ -59,13 +59,11 @@ def test_carbontracker_2s_example_loop_runs_unchanged(capsys):
     out = capsys.readouterr().out
     assert "CarbonTracker: power " in out and "CarbonTracker: intensity  stated     the given value (static)" in out
     assert "CarbonTracker: ready. Tracking started." in out
-    # AC/PY-61: a stated intensity doesn't say what its grams count, so they
-    # are plain grams, and there are no CO2eq equivalents.
-    assert "CarbonTracker: grid world average, 100 g/kWh avg (stated)" in out
+    # AC/PY-61: a stated intensity counts CO2eq.
+    assert "CarbonTracker: grid world average, 100 gCO2eq/kWh avg (stated)" in out
     assert "Predicted consumption for 3 epoch(s):" in out
     assert "Actual consumption:" in out
-    assert "\tEmissions:\t" in out and "CO2" not in out
-    assert "km travelled by car" not in out
+    assert "km travelled by car" in out
     assert "Finished monitoring." in out
     assert isinstance(session, Session) and session.total.energy_kwh > 0
 
@@ -677,7 +675,7 @@ def test_a_source_says_what_its_samples_are_in():
     with CarbonTracker(verbose=0, **PINNED) as tracker:
         pass
     assert [source.unit for source in tracker.sources.values()] == ["W"]
-    assert [source.unit for source in tracker.session.intensities.values()] == ["g/kWh"]
+    assert [source.unit for source in tracker.session.intensities.values()] == ["gCO2eq/kWh"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="file modes are Unix")
@@ -1080,10 +1078,10 @@ def test_report_sums_the_session_lines(tmp_path):
     assert [run.ended for run in found.runs] == ["completed", "completed"]
     assert found.total.runs == 2
     assert found.total.energy_kwh == pytest.approx(sum(s["energy_kwh"] for s in sessions))
-    assert found.total.emissions_g == {"g": pytest.approx(sum(s["emissions_g"] for s in sessions))}
-    assert [run.emissions_unit for run in found.runs] == ["g", "g"]
+    assert found.total.emissions_g == {"gCO2eq": pytest.approx(sum(s["emissions_g"] for s in sessions))}
+    assert [run.emissions_unit for run in found.runs] == ["gCO2eq", "gCO2eq"]
     assert [group.path for group in found.spans] == ["epoch"]
-    assert found.spans[0].emissions_unit == "g"
+    assert found.spans[0].emissions_unit == "gCO2eq"
     assert found.spans[0].count == 4
     assert found.incomplete == [] and found.unreadable == []
     assert "Total (2 runs)" in str(found)
@@ -1146,9 +1144,9 @@ def test_absent_emissions_are_none_never_zero(tmp_path, capsys):
     found = report(tmp_path)
     assert [run.emissions_g is None for run in found.runs] == [False, True]
     assert found.total.energy_kwh == pytest.approx(sessions[0]["energy_kwh"] + sessions[1]["energy_kwh"])
-    assert found.total.emissions_g == {"g": pytest.approx(sessions[0]["emissions_g"])}
+    assert found.total.emissions_g == {"gCO2eq": pytest.approx(sessions[0]["emissions_g"])}
     assert found.total.without_emissions == 1
-    assert [run.emissions_unit for run in found.runs] == ["g", None]
+    assert [run.emissions_unit for run in found.runs] == ["gCO2eq", None]
 
     rewrite(first, without_emissions)
     found = report(tmp_path)
@@ -1228,8 +1226,6 @@ def test_the_2_4_7_parser_keeps_its_names(tmp_path, capsys):
 
     two_runs(tmp_path)
     capsys.readouterr()  # the runs' own warnings
-    for path in records(tmp_path):
-        rewrite(path, counting("gCO2eq/kWh"))
     total = report(tmp_path).total
     energy, co2eq, equivalents = parser.aggregate_consumption(tmp_path)
     assert (energy, co2eq) == pytest.approx((total.energy_kwh, total.emissions_g["gCO2eq"]))

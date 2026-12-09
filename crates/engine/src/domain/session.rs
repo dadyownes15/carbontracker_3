@@ -766,7 +766,7 @@ mod tests {
         let mut catalog = catalog();
         catalog.descriptions.insert(
             dk1(),
-            SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated },
+            SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq },
         );
         catalog.pairs = HashMap::from([(cpu(), dk1())]);
         let sample_store = sample_store(&catalog);

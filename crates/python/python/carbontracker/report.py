@@ -45,8 +45,8 @@ class Run:
     energy_kwh: Optional[float]
     emissions_g: Optional[float]
     emissions_unit: Optional[str]
-    """What ``emissions_g`` counts: ``"gCO2"``, ``"gCO2eq"`` or ``"g"`` (not
-    stated); ``None`` without emissions."""
+    """What ``emissions_g`` counts: ``"gCO2"`` or ``"gCO2eq"``; ``None``
+    without emissions."""
     complete: bool
 
 

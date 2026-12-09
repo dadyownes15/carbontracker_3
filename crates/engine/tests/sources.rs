@@ -25,7 +25,7 @@ fn power() -> SourceDescription {
 }
 
 fn grid() -> SourceDescription {
-    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated }
+    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq }
 }
 
 /// AC/ENG-36

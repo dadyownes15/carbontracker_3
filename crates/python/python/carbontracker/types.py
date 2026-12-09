@@ -37,7 +37,7 @@ class Source:
     """``"measured"``, ``"stated"``, ``"modelled"`` or ``"assumed"``."""
     unit: str
     """What its samples are in: ``"W"`` or ``"J"`` for power; for intensity,
-    what its grams count: ``"gCO2/kWh"``, ``"gCO2eq/kWh"``, or ``"g/kWh"``
+    what its grams count: ``"gCO2/kWh"`` or ``"gCO2eq/kWh"``
     for a stated figure that didn't say."""
     domain: Optional[str]
     """A power source's domain: ``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"`` or

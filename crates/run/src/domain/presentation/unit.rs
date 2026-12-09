@@ -1,6 +1,6 @@
-//! What an intensity's grams count, in symbols: `gCO2/kWh` and `gCO2`,
-//! `gCO2eq/kWh` and `gCO2eq`, or `g/kWh` and `g` for a figure that didn't say.
-//! The engine holds only the [IntensityUnit]; its symbols live here.
+//! What an intensity's grams count, in symbols: `gCO2/kWh` and `gCO2`, or
+//! `gCO2eq/kWh` and `gCO2eq`. The engine holds only the [IntensityUnit]; its
+//! symbols live here.
 
 use std::collections::HashMap;
 
@@ -11,7 +11,6 @@ pub const fn per_kwh(unit: IntensityUnit) -> &'static str {
     match unit {
         IntensityUnit::GramsCo2 => "gCO2/kWh",
         IntensityUnit::GramsCo2eq => "gCO2eq/kWh",
-        IntensityUnit::Unstated => "g/kWh",
     }
 }
 
@@ -20,29 +19,22 @@ pub const fn grams(unit: IntensityUnit) -> &'static str {
     match unit {
         IntensityUnit::GramsCo2 => "gCO2",
         IntensityUnit::GramsCo2eq => "gCO2eq",
-        IntensityUnit::Unstated => "g",
     }
 }
 
-/// What the grams count, e.g. `CO2eq`: a label for emissions. `None` for a
-/// figure that didn't say. Callers that know no unit (a run without an
-/// intensity) name its emissions `CO2eq`, as carbontracker 2 did.
-pub const fn gas(unit: IntensityUnit) -> Option<&'static str> {
+/// What the grams count, e.g. `CO2eq`: a label for emissions.
+pub const fn gas(unit: IntensityUnit) -> &'static str {
     match unit {
-        IntensityUnit::GramsCo2 => Some("CO2"),
-        IntensityUnit::GramsCo2eq => Some("CO2eq"),
-        IntensityUnit::Unstated => None,
+        IntensityUnit::GramsCo2 => "CO2",
+        IntensityUnit::GramsCo2eq => "CO2eq",
     }
 }
 
-/// The label of an emissions figure: [gas], `Emissions` for a figure that
-/// didn't say what it counts, and `CO2eq` without a unit.
+/// [gas], or `CO2eq` without a unit (a run without an intensity), as
+/// carbontracker 2 named it.
 pub const fn emissions_label(unit: Option<IntensityUnit>) -> &'static str {
     match unit {
-        Some(unit) => match gas(unit) {
-            Some(gas) => gas,
-            None => "Emissions",
-        },
+        Some(unit) => gas(unit),
         None => "CO2eq",
     }
 }
@@ -64,8 +56,8 @@ pub const fn emissions_symbol(unit: Option<IntensityUnit>) -> &'static str {
 }
 
 /// Whether emissions in `unit` have equivalents: the conversion table
-/// (`co2eq.csv`) is in CO2eq, so CO2 and an unstated unit don't. Without a
-/// unit they are CO2eq, as in carbontracker 2.
+/// (`co2eq.csv`) is in CO2eq, so CO2 doesn't. Without a unit they are CO2eq,
+/// as in carbontracker 2.
 pub const fn has_equivalents(unit: Option<IntensityUnit>) -> bool {
     matches!(unit, Some(IntensityUnit::GramsCo2eq) | None)
 }
@@ -89,15 +81,15 @@ mod tests {
     /// is listed here.
     #[test]
     fn each_unit_has_its_own_symbols() {
-        let all = [IntensityUnit::GramsCo2, IntensityUnit::GramsCo2eq, IntensityUnit::Unstated];
+        let all = [IntensityUnit::GramsCo2, IntensityUnit::GramsCo2eq];
         for unit in all {
             match unit {
-                IntensityUnit::GramsCo2 | IntensityUnit::GramsCo2eq | IntensityUnit::Unstated => {}
+                IntensityUnit::GramsCo2 | IntensityUnit::GramsCo2eq => {}
             }
         }
         let symbols: Vec<_> = all.iter().map(|unit| (per_kwh(*unit), grams(*unit))).collect();
-        assert_eq!(symbols, [("gCO2/kWh", "gCO2"), ("gCO2eq/kWh", "gCO2eq"), ("g/kWh", "g")]);
-        assert_eq!(all.map(|unit| emissions_label(Some(unit))), ["CO2", "CO2eq", "Emissions"]);
+        assert_eq!(symbols, [("gCO2/kWh", "gCO2"), ("gCO2eq/kWh", "gCO2eq")]);
+        assert_eq!(all.map(|unit| emissions_label(Some(unit))), ["CO2", "CO2eq"]);
         assert_eq!(emissions_label(None), "CO2eq");
     }
 }

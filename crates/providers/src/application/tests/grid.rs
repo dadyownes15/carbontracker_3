@@ -264,7 +264,7 @@ async fn a_stated_intensity_describes_only_the_grid_it_was_given() {
         let resolution = probe(&server, stated).await;
 
         let (intensity, forecaster) = grid_sources(&resolution);
-        let described = SourceDescription::Intensity { location: expected.clone(), fidelity: Fidelity::Stated, unit: IntensityUnit::Unstated };
+        let described = SourceDescription::Intensity { location: expected.clone(), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq };
         assert_eq!(intensity, described);
         assert_eq!(forecaster.location(), expected.as_ref());
         let report = forecast(&forecaster).await.expect("a flat curve");

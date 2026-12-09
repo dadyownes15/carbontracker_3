@@ -254,7 +254,6 @@ fn intensity_unit(unit: IntensityUnit) -> record::IntensityUnit {
     match unit {
         IntensityUnit::GramsCo2 => record::IntensityUnit::GramsCo2,
         IntensityUnit::GramsCo2eq => record::IntensityUnit::GramsCo2eq,
-        IntensityUnit::Unstated => record::IntensityUnit::Unstated,
     }
 }
 

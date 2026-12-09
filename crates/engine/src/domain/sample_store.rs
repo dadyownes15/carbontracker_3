@@ -765,7 +765,7 @@ mod tests {
             SourceDescription::Intensity {
                 location: Some(GridLocation::Global),
                 fidelity: Fidelity::Stated,
-                unit: IntensityUnit::Unstated,
+                unit: IntensityUnit::GramsCo2eq,
             },
         );
         let mut sample_store = SampleStore::new_from_source(&descriptions, 4).unwrap();

@@ -340,21 +340,13 @@ fn the_table_says_its_times_are_utc() {
 fn emissions_in_different_units_are_summed_apart_and_energy_together() {
     let co2 = Lines::started("2026-10-25T10:00:00Z", "a").intensities(&["gCO2/kWh"]).session(1.0, 2.0, Some(300.0));
     let co2eq_run = Lines::started("2026-10-26T10:00:00Z", "b").session(1.0, 1.0, Some(100.0));
-    let unstated = Lines::started("2026-10-27T10:00:00Z", "c").intensities(&["g/kWh"]).session(1.0, 0.5, Some(50.0));
-    let report = report(&[("a.ct", co2.text()), ("b.ct", co2eq_run.text()), ("c.ct", unstated.text())]);
+    let report = report(&[("a.ct", co2.text()), ("b.ct", co2eq_run.text())]);
     let units: Vec<_> = report.runs.iter().map(|run| run.unit).collect();
-    assert_eq!(units, [Some(IntensityUnit::GramsCo2), Some(IntensityUnit::GramsCo2eq), Some(IntensityUnit::Unstated)]);
+    assert_eq!(units, [Some(IntensityUnit::GramsCo2), Some(IntensityUnit::GramsCo2eq)]);
 
     let total = report.total();
-    assert!(close(total.energy_kwh, 3.5), "energy is one quantity");
-    assert_eq!(
-        total.emissions_g,
-        BTreeMap::from([
-            (IntensityUnit::GramsCo2, 300.0),
-            (IntensityUnit::GramsCo2eq, 100.0),
-            (IntensityUnit::Unstated, 50.0)
-        ])
-    );
+    assert!(close(total.energy_kwh, 3.0), "energy is one quantity");
+    assert_eq!(total.emissions_g, BTreeMap::from([(IntensityUnit::GramsCo2, 300.0), (IntensityUnit::GramsCo2eq, 100.0)]));
 }
 
 /// AC/REC-34: the same path billed in two units is two groups.

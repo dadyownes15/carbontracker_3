@@ -143,8 +143,6 @@ pub enum IntensityUnit {
     GramsCo2,
     /// Grams of CO2 equivalent: CO2 and the other greenhouse gases, weighted.
     GramsCo2eq,
-    /// A stated figure that didn't say what it counts.
-    Unstated,
 }
 
 /// How close a number is to the thing it describes. Ordered best first.
@@ -574,7 +572,7 @@ mod tests {
         SourceDescription::Intensity {
             location: None,
             fidelity: Fidelity::Stated,
-            unit: IntensityUnit::Unstated,
+            unit: IntensityUnit::GramsCo2eq,
         }
     }
 

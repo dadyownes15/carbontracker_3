@@ -146,11 +146,7 @@ pub fn citation(total: &Total) -> String {
         .emissions_g
         .iter()
         .map(|(counts, grams)| {
-            let kg = significant(grams / 1000.0);
-            match gas(unit(*counts)) {
-                Some(gas) => format!("{kg} kg of {gas}"),
-                None => format!("{kg} kg of emissions in a unit that was not stated"),
-            }
+            format!("{} kg of {}", significant(grams / 1000.0), gas(unit(*counts)))
         })
         .collect();
     if clauses.is_empty() {
@@ -278,11 +274,7 @@ impl Column {
     /// `CO2eq is not`, or `emissions are not` when the column names no gas.
     fn not_counted(&self) -> String {
         match self {
-            Self::Shared(Some(counts)) => match gas(*counts) {
-                Some(gas) => format!("{gas} is not"),
-                None => "emissions are not".to_owned(),
-            },
-            Self::Shared(None) => "CO2eq is not".to_owned(),
+            Self::Shared(counts) => format!("{} is not", emissions_label(*counts)),
             Self::Mixed => "emissions are not".to_owned(),
         }
     }
@@ -298,7 +290,6 @@ pub fn unit(counts: record::IntensityUnit) -> IntensityUnit {
     match counts {
         record::IntensityUnit::GramsCo2 => IntensityUnit::GramsCo2,
         record::IntensityUnit::GramsCo2eq => IntensityUnit::GramsCo2eq,
-        record::IntensityUnit::Unstated => IntensityUnit::Unstated,
     }
 }
 
