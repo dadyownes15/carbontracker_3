@@ -5,105 +5,97 @@ and of any other program you run. The goal is to make it easy for researchers
 to know what their experiments cost, without the tracking costing the
 experiment anything.
 
-Version 3 is a rewrite. The engine is now written in Rust instead of Python,
-to make use of Rust's strengths in multithreading and memory management. It
-runs on its own thread next to your code, and marking work never waits on it.
-The Python API of carbontracker 2 is kept, so existing code runs unchanged.
-
-The classic `epoch_start` and `epoch_end` are now just one kind of span. A
-span can be any part of your code, so carbontracker is no longer limited to
-training loops: an inference server, a data pipeline or a shell script can be
-tracked the same way.
-
-## Install
+## Installation
 
 ```sh
-pip install --no-index --find-links https://github.com/dadyownes15/carbontracker_3/releases/expanded_assets/v3.0.0.dev3 carbontracker
+pip install --no-index --find-links https://github.com/dadyownes15/carbontracker_3/releases/expanded_assets/v3.0.0.dev4 carbontracker
 ```
 
-| Requires | |
+This gives you two interfaces: a Python API and a command-line interface
+(CLI).
+
+| | Supported |
 |---|---|
 | Python | 3.9 or later |
-| Linux | Intel CPUs (RAPL) and NVIDIA GPUs |
-| macOS | Apple silicon |
+| Linux | x86-64 and ARM64 (manylinux wheels) |
+| macOS (Apple silicon) | Supported |
+| macOS (Intel, x86-64) | Not supported |
+| Windows | Not supported |
 
-On Linux, the CPU's energy files are readable by root only on most systems.
-To measure the CPU as a normal user, run this once after each boot:
+## Tracking your first script
+
+The quickest way to start is the CLI. Put `carbontracker` in front of the
+command you normally run:
 
 ```sh
-sudo chmod o+r /sys/class/powercap/intel-rapl:*/energy_uj
+carbontracker python train.py
 ```
 
-## Track a training loop
+Your command runs as usual while Carbontracker measures power use and
+carbon intensity alongside it. When the command finishes, it prints a short
+summary:
+
+```text
+CarbonTracker: gathering sources…
+CarbonTracker: power      live       system (macmon)
+CarbonTracker:            live       cpu, gpu, ane, ram (ioreport)
+CarbonTracker: intensity  live       DK-DK2 (energinet)
+CarbonTracker: ready. Starting python train.py
+
+CarbonTracker: python train.py summary:
+	Time:       0:00:46
+	Energy:     0.000194 kWh
+	Intensity:  101 gCO2/kWh (average)
+	CO2:        0.0196 g
+	Logs:       ./logs/run-20261209_101729-rtxygwfg
+```
+
+> [!NOTE]
+> **Linux: measuring the CPU needs root access.** On Linux, Carbontracker
+> reads the CPU's energy counters (Intel RAPL), which most systems let only
+> root read. Without access, it falls back to a generic estimate based on the
+> CPU's rated power (TDP), which is far less accurate. To let a normal user
+> read the counters, run this once after each boot:
+>
+> ```sh
+> sudo chmod o+r /sys/class/powercap/intel-rapl:*/energy_uj
+> ```
+>
+> Run `carbontracker check` to see which source it uses.
+
+## Tracking using the Python API
+
+For some use cases, the Python API is a better fit. Among other things, it
+allows tracking at a finer granularity (with spans) and enables carbon-aware
+programs that adjust their execution to real-time emissions.
+
+### Training loop
+
+Mark each epoch. After the first one, Carbontracker predicts the whole run.
 
 ```python
-from carbontracker.tracker import CarbonTracker
+from carbontracker import CarbonTracker
 
 tracker = CarbonTracker(epochs=max_epochs, log_dir="logs")
 
-# Training loop.
 for epoch in range(max_epochs):
     tracker.epoch_start()
-
-    # Your model training.
-
+    train_one_epoch()
     tracker.epoch_end()
 
-# Optional: Add a stop in case of early termination before all monitor_epochs has
-# been monitored to ensure that actual consumption is reported.
+# Optional. Stops early if training ends before max_epochs, so the report
+# covers what actually ran.
 session = tracker.stop()
 print(session.total)
 ```
 
-#### Example output
-
-Before the first epoch, it says what it measures and how:
-
-```
-CarbonTracker: gathering sources…
-CarbonTracker: power      Apple M2 Pro (system, cpu, gpu, ane, ram)  measured
-CarbonTracker: intensity  DK                                         modelled by country-average
-CarbonTracker: forecast   DK, next 24 h                              modelled by projection
-CarbonTracker: ready. Tracking started.
-```
-
-After the first epoch, it predicts the whole run:
-
-```
-CarbonTracker: 
-Predicted consumption for 10 epoch(s):
-	Time:	0:00:30
-	Energy:	0.000208511156 kWh
-	CO2eq:	0.029879736158 g
-	This is equivalent to:
-	0.000279772810 km travelled by car
-CarbonTracker: note: predicted from 1 epoch, so it can't see how much epochs vary; epochs_before_pred=3 gives a steadier estimate
-CarbonTracker: note: no forecast is published for this grid, so the current intensity is held forward
-```
-
-When training ends, it prints what was measured:
-
-```
-CarbonTracker: 
-Actual consumption:
-	Time:	0:00:30
-	Energy:	0.000276530224 kWh
-	CO2eq:	0.039626897207 g
-	This is equivalent to:
-	0.000371038363 km travelled by car
-CarbonTracker: grid DK, 143 gCO2eq/kWh avg (modelled)
-CarbonTracker: logs in logs/run-20261104_023021-6spnoumh
-CarbonTracker: WARNING - part of this total is an estimate, not measured on this machine: modelled grid DK
-CarbonTracker: Finished monitoring.
-```
-
-`stop()` returns the same numbers, so `print(session.total)` gives:
-
-```
+```text
 Usage(energy_kwh=0.00027653022375851463, emissions_g=0.03962689720728912)
 ```
 
-## See which part costs what
+### Spans
+
+Wrap any part of your code in a span to see which part costs what.
 
 ```python
 from carbontracker import CarbonTracker, report
@@ -113,6 +105,7 @@ with CarbonTracker(epochs=3, log_dir="logs") as tracker:
         tracker.epoch_start()
         with tracker.span("train") as span:
             train_one_epoch()
+            # Records the work done in the span, so the cost can be read per sample.
             span.mark("samples", 512)
         with tracker.span("eval"):
             evaluate()
@@ -121,287 +114,169 @@ with CarbonTracker(epochs=3, log_dir="logs") as tracker:
 print(report("logs").table(spans=True))
 ```
 
-```
+```text
 Span         Count   Total    Mean     Min     Max       CO2eq
 epoch/train      3  60.8 J  20.3 J  12.5 J  25.6 J   0.00242 g
 epoch/eval       3  21.5 J  7.16 J  6.19 J  7.96 J  0.000855 g
 epoch            3  82.3 J  27.4 J  18.7 J  33.5 J   0.00328 g
 ```
 
-## Track one function
+### Carbon budget
+
+Predict the whole run's emissions as you go, and stop training before it
+goes over a budget.
+
+```python
+from carbontracker import CarbonTracker
+
+budget_g = 50.0  # grams of CO2eq for the whole run
+
+tracker = CarbonTracker(epochs=max_epochs, log_dir="logs")
+
+for epoch in range(max_epochs):
+    tracker.epoch_start()
+    train_one_epoch()
+    tracker.epoch_end()
+
+    # The expected cost of all max_epochs, from the epochs measured so far.
+    # Where the grid publishes a forecast, the remaining time is billed at the
+    # forecast intensity, not just today's.
+    prediction = tracker.predict()
+    # Waits for three epochs, so one unusual epoch can't stop the run.
+    if prediction is None or prediction.measured < 3:
+        continue
+    predicted_g = prediction.total.emissions_g
+    if predicted_g is not None and predicted_g > budget_g:
+        print(f"Stopping after {epoch + 1} epochs: the full run would emit "
+              f"{predicted_g:.1f} g, over the {budget_g:.0f} g budget")
+        break
+
+session = tracker.stop()
+print(session.total)
+```
+
+```text
+Stopping after 7 epochs: the full run would emit 61.3 g, over the 50 g budget
+Usage(energy_kwh=0.1404, emissions_g=19.66)
+```
+
+### Decorator
+
+Decorate a function to track every call to it.
 
 ```python
 from carbontracker import track
 
-@track(country="DK")
+@track
 def fine_tune():
     ...
 
 fine_tune()
-print(fine_tune.session.total)   # Usage(energy_kwh=..., emissions_g=...)
 ```
 
-## Stop before a run gets too expensive
+## Checking available data providers
 
-```python
-tracker = CarbonTracker(epochs=100)
-for epoch in range(100):
-    tracker.epoch_start()
-    ...
-    tracker.epoch_end()
-    predicted = tracker.predict()   # whole run, from the epochs so far; None before the first
-    if predicted and predicted.total.emissions_g and predicted.total.emissions_g > budget_g:
-        break
-tracker.stop()
-```
+Tracking emissions takes two kinds of measurement: how much power your
+machine draws, and how much carbon the electricity it uses emits (the grid's
+carbon intensity). Carbontracker gets each from a data provider, and picks
+the best one it can reach for your machine and location.
 
-## Track a server
-
-```python
-from fastapi import FastAPI
-from carbontracker import CarbonTracker
-
-tracker = CarbonTracker(log_dir="logs")
-app = FastAPI()
-
-@app.post("/chat")
-@tracker.span("chat")
-async def chat(prompt: str):
-    return await llm.generate(prompt)
-
-@app.post("/embed")
-@tracker.span("embed")
-async def embed(text: str):
-    return await encoder.embed(text)
-```
-
-Each request is a span of its own. Requests that run at the same time share
-the energy used while they overlap.
-
-```sh
-carbontracker report --spans logs
-```
-
-```
-Span   Count   Total     Mean       Min      Max       CO2eq
-embed    200  22.6 J  0.113 J  0.0104 J  0.290 J  0.000901 g
-chat      40   172 J   4.31 J    3.84 J   4.81 J   0.00686 g
-```
-
-## From the command line
-
-Installing the package also installs a `carbontracker` command. Put it in
-front of any command; no code changes needed. Carbontracker writes to stderr,
-so the command's own output and exit code pass through untouched.
-
-```sh
-carbontracker --country DK python train.py
-```
-
-```
-CarbonTracker: gathering sources…
-CarbonTracker: power      Apple M2 Pro (system, cpu, gpu, ane, ram)  measured
-CarbonTracker: intensity  DK                                         modelled by country-average
-CarbonTracker: forecast   DK, next 24 h                              modelled by projection
-CarbonTracker: ready. Starting python train.py
-...
-CarbonTracker: python train.py summary:
-	Time:       0:00:03
-	Energy:     0.0000240 kWh
-	Intensity:  143 gCO2eq/kWh (average)
-	CO2eq:      0.00345 g
-	This is equivalent to:
-	0.0000323 km travelled by car
-	Logs:       ./logs/run-20261104_020815-ymdwd6xg
-CarbonTracker: WARNING - part of this total is an estimate, not measured on this machine: modelled grid DK
-```
-
-| Command | Does |
-|---|---|
-| `carbontracker <command>` | Track a whole command |
-| `carbontracker check` | Show the sources available on this machine |
-| `carbontracker init` | Save an Electricity Maps key for live grid data |
-| `carbontracker report logs` | Sum the recorded runs; `--spans` groups them by span, `--csv` saves a spreadsheet |
-
-### Set up a machine
-
-`init` asks for your [Electricity Maps](https://www.electricitymaps.com) key,
-saves it to `~/.config/carbontracker/config.toml` (readable only by you), and
-then runs `check`. Without a key, carbontracker uses the country's average
-intensity.
-
-```sh
-carbontracker init
-```
-
-```
-Electricity Maps API key:
-```
-
-`check` shows what each value would be on this machine and how it is
-obtained, without starting a run:
+To see what it measures on your machine, and how, run:
 
 ```sh
 carbontracker check
 ```
 
-```
-  power      live       cpu, gpu, ane, ram, system
-  location   live       DK (55.77, 12.50), from this IP
-  intensity  modelled   country average for DK
-  forecast   modelled   current intensity held flat, 24 h
-  key        none for electricity_maps; run `carbontracker init`
-  providers  ioreport, macmon, ip-geolocation, country-average, projection
-```
+```text
+Emitting 0.5 gCO2/h right now (PUE 1.58)
 
-| Word | Means |
-|---|---|
-| `live` | Measured on this machine, or fetched from a live service |
-| `stated` | A value you gave |
-| `modelled` | Taken from built-in data, such as a country's average |
-| `fallback` | A rough default, used when nothing better is available |
+power     3.7 W                live      system 3.3 W (macmon)
+                                         cpu 0.2 W, gpu 0.1 W, ane 0.0 W, ram 0.1 W (ioreport)
+location  DK-DK2               live      (ip-geolocation)
+intensity 87 gCO2/kWh          live      DK-DK2 (energinet)
+forecast  13.3 h ahead         live      DK-DK2 (energinet-forecast)
 
-A key that is set but not accepted is warned about below the rows. `check -v`
-lists every provider and whether it was used.
-
-## Report for a paper
-
-```sh
-carbontracker report logs
+check -v lists every candidate and why it was or wasn't chosen
 ```
 
-```
-Started (UTC)     Command          Duration         Energy      CO2eq  Ended
-2026-11-04 01:08  python train.py   0:00:03  0.0000240 kWh  0.00345 g  exited 0
+Add `-v` to list every candidate provider and why it was or wasn't chosen.
 
-Total (1 run)                       0:00:03  0.0000240 kWh  0.00345 g
+### Power
 
-The training of models in this work is estimated to use 0.0000240 kWh of electricity contributing to 0.00000345 kg of CO2eq. This is equivalent to 0.0000323 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
-```
+Carbontracker measures each device with the most accurate source it can
+reach, and falls back to an estimate where it can't measure.
 
-Only measured runs are summed, never predictions. From Python:
-`report("logs")`, or carbontracker 2's `parser.print_aggregate("logs")`.
-
-Each run leaves a folder in `logs/` with its record (`run-<id>.ct`) and what
-it printed (`output.log`). For a spreadsheet, group the spans and save CSV:
-
-```sh
-carbontracker report --spans --csv logs
-```
-
-This saves `logs/spans.csv` next to the runs, replacing an older one:
-
-```
-path,count,energy_kwh,mean_kwh,min_kwh,max_kwh,emissions_g,without_emissions
-epoch/train,3,0.00001689463138712686,0.000005631543795708954,0.0000034760707161845356,0.0000071061038781346676,0.002421007773520462,0
-epoch/eval,3,0.000005969336964200766,0.000001989778988066922,0.000001719212480422269,0.0000022106292557643888,0.0008554084940914949,0
-epoch,3,0.00002286499510523428,0.000007621665035078094,0.000005195618597756864,0.000009317112254063062,0.0032765634018780175,0
-```
-
-Without `--spans`, `--csv` saves one row per run to `logs/runs.csv`. `-o FILE`
-saves to another path.
-
-## Options
-
-| | Python | CLI |
+| Hardware | Source | Notes |
 |---|---|---|
-| Grid location (default: from IP) | `zone=`, `country=`, `coordinates=`, `global_=True` | `--zone`, `--country`, `--coordinates`, `--global` |
-| Fixed draw instead of measuring | `power=`, `cpu_power=`, `gpu_power=` | `--power`, `--cpu-power`, `--gpu-power` |
-| Fixed intensity, no network | `intensity=` | `--intensity` |
-| Live grid data | `api_keys={"electricitymaps": KEY}` | `carbontracker init` |
+| Intel CPUs and memory (Linux) | RAPL energy counters | Readable by root only on most systems; see the note above |
+| NVIDIA GPUs | NVML | Volta and newer are read by their energy counter; older GPUs by their power reading |
+| Apple silicon (CPU, GPU, Neural Engine, memory) | IOReport | No sudo needed |
+| Apple silicon (whole machine) | macmon | No sudo needed |
+| Apple silicon | powermetrics | Used only if sudo is already cached |
+| Any CPU | Generic estimate | The CPU's rated power (TDP) at an assumed load. Used when nothing can be measured; far less accurate |
 
-## Profiler mode
+You can also state power yourself with `--power`, `--cpu-power` or
+`--gpu-power` on the command line, or the same keywords in Python.
 
-For short stages that run one after another, such as the steps of a
-pipeline. Each span waits for a fresh power reading at its start and end, so
-its neighbours' energy never mixes into it. The idle draw is measured once at
-the start and subtracted. The arguments below are the defaults.
+### Carbon intensity
+
+Carbontracker finds your location from your IP address, or from `--zone`,
+`--country` or `--coordinates`, and picks the best source for that grid.
+
+| Source | Covers | Live | Forecast | API key |
+|---|---|---|---|---|
+| Energinet | Denmark (DK1, DK2) | Yes | Yes | No |
+| NESO Carbon Intensity | Great Britain, nationally or by region | Yes | Yes | No |
+| Energy-Charts (Fraunhofer ISE) | 37 countries, listed below | Yes | Yes | No |
+| Electricity Maps | Worldwide, depending on your plan | Yes | Yes | Yes |
+| Country average | Every country, from a built-in table | No | No | No |
+| World average | Anywhere | No | No | No |
+
+> [!NOTE]
+> Energy-Charts covers Austria, Belgium, Bosnia and Herzegovina, Bulgaria,
+> Croatia, Cyprus, Czechia, Denmark, Estonia, Finland, France, Georgia,
+> Germany, Greece, Hungary, Ireland, Italy, Kosovo, Latvia, Lithuania,
+> Luxembourg, Moldova, Montenegro, the Netherlands, North Macedonia, Norway,
+> Poland, Portugal, Romania, Serbia, Slovakia, Slovenia, Spain, Sweden,
+> Switzerland, Ukraine and the United Kingdom.
+
+You can also state an intensity with `--intensity`, or use the world average
+with `--global`, which contacts no one.
+
+## Generating reports
+
+Every tracked run writes a record to the log folder (`./logs` by default).
+Both the CLI and the Python API can sum these records into one report.
+
+From the command line:
+
+```sh
+carbontracker report
+```
+
+```text
+Started (UTC)     Run                 Duration         Energy      CO2eq  Ended
+2026-12-09 10:27  python train.py      0:00:04  0.0000542 kWh  0.00650 g  exited 0
+2026-12-09 10:27  python evaluate.py   0:00:02  0.0000278 kWh  0.00334 g  exited 0
+
+Total (2 runs)                         0:00:06  0.0000820 kWh  0.00984 g
+
+The training of models in this work is estimated to use 0.0000820 kWh of electricity contributing to 0.00000984 kg of CO2eq. This is equivalent to 0.0000921 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
+```
+
+From Python:
 
 ```python
-from carbontracker import CarbonTracker
+from carbontracker import report
 
-with CarbonTracker(
-    mode="profiler",
-    wait=True,
-    settle_s=0.0,
-    subtract_baseline=True,
-    baseline_w=None,
-    baseline_s=1.0,
-) as tracker:
-    for item in batch:
-        with tracker.span("pipeline"):
-            with tracker.span("tokenize"):
-                tokens = tokenizer(item)
-            with tracker.span("forward"):
-                out = model(tokens)
+r = report("logs")
+print(r)                     # the same table as the command line
+print(r.usage.emissions_g)   # grams of CO2eq over all runs
+csv_text = r.csv()           # one row per run, as CSV
 ```
 
-With two items in the batch:
-
-```
-CarbonTracker: profiler   Apple M2 Pro (ane) measured, Apple M2 Pro (gpu) measured, Apple M2 Pro (ram) measured, Apple M2 Pro (cpu) measured
-CarbonTracker: baseline   0.3 W
-
-  Span               Duration     Waited   Dynamic     Gross    Power
-  -------------------------------------------------------------------
-  pipeline #1        350.5 ms    66.5 ms    1.76 J    1.86 J    5.0 W
-  ├─ tokenize         50.2 ms     8.5 ms    0.10 J    0.11 J    1.9 W
-  └─ forward         300.1 ms    12.8 ms    1.63 J    1.73 J    5.4 W
-  pipeline #2        350.1 ms    15.0 ms    2.03 J    2.14 J    5.8 W
-  ├─ tokenize         50.0 ms     1.7 ms    0.29 J    0.30 J    5.8 W
-  └─ forward         300.0 ms     1.9 ms    1.73 J    1.83 J    5.8 W
-```
-
-Each call is one row, under its parent. Siblings with the same name are
-numbered. Dynamic energy is above idle; gross adds the idle draw back.
-`tracker.session.spans` holds the same numbers summed per name.
-
-### Baseline and waiting
-
-- **Baseline.** Before the first span, the profiler measures the idle draw
-  for `baseline_s` (1 s) and subtracts it from every span. What is left is
-  the energy the work itself added.
-- **Waiting.** A power counter only updates every so often. Without waiting,
-  two short spans inside one update get the same average and blur together.
-  With waiting, each span starts and ends on a fresh reading. That costs up to
-  one update interval per span, shown as `Waited`.
-
-From our runs:
-
-| Setup | Result |
-|---|---|
-| Apple M2 Pro, a 0.4 s idle span right after a 0.4 s busy one | Without waiting 2.66 W, as the busy span's energy leaked in. With waiting 0.43 W, the true idle draw |
-| Apple M2 Pro, 0.15 s busy stages | Waiting for one reading: 24 % low and 30 % high in two runs. Waiting for two, as the profiler does: within 1 % of the stage repeated alone |
-| NVIDIA, a simulated pipeline of four stages in 0.9 s | Without waiting 54 % off per stage on average. With waiting 13 %, in 3.9 s instead of 0.9 s |
-
-### Which mode
-
-| | Tracker mode | Tracker mode, stage repeated | Profiler mode |
-|---|---|---|---|
-| Good for | Epochs, whole runs, servers | One short stage that can run alone | Short stages that must run in order |
-| Extra time | None | The repeats | Up to one counter read per span |
-| Short spans | Blur into each other | Sharp, after dividing by the repeats | Sharp |
-| Reports | Energy and emissions | Energy and emissions | Joules and watts only |
-| Spans | Any, may overlap | One stage at a time | One after another; concurrent spans don't wait |
-
-A short span is one shorter than the slowest counter's update interval: about
-10 ms on Intel RAPL, 100 ms on Apple silicon, 1 s for NVIDIA's energy
-counter.
-
-### Options
-
-| Option | Default | Does |
-|---|---|---|
-| `wait` | `True` | Wait for a fresh read at each span's start and end. `False` never waits, and short spans blur as in tracker mode. Concurrent spans, such as two requests at once, never wait |
-| `settle_s` | `0.0` | Idle this long before each span, so every call starts from idle clocks. Slower, steadier |
-| `subtract_baseline` | `True` | Subtract the idle draw. `False` reports everything measured in the span's window |
-| `baseline_w` | `None` | A known idle draw in watts. `None` measures it at the start |
-| `baseline_s` | `1.0` | How long the idle draw is measured at the start. Longer is steadier |
-
-Profiler mode measures the components only (CPU, GPU, RAM, neural engine),
-never a whole-system total, and contacts no network service. Other programs'
-load on the same devices counts towards a span, so profile on a quiet
-machine. `epoch_start()` and `predict()` are not available in it.
+`carbontracker report --help` lists the rest, such as grouping by span,
+filtering by project and saving CSV files.
 
 ## License
 

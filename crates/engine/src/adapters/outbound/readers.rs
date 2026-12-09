@@ -325,6 +325,10 @@ impl Readers {
                     }
                     #[cfg(feature = "replay")]
                     let logged = logged_answer(request, &answer);
+                    let read = matches!(answer, Answer::Read(_)).then(|| match reader.gate.cooldown() {
+                        Cooldown::After(cooldown) => (wall, cooldown),
+                        Cooldown::Never => (wall, Duration::ZERO),
+                    });
                     let observations: Vec<(SourceId, Observation)> = match answer {
                         Answer::Read(observations) => observations,
                         Answer::Skipped(skip) => {
@@ -337,7 +341,9 @@ impl Readers {
                             .collect(),
                         Answer::Done => Vec::new(),
                     };
-                    landed.push(response_of(request, observations));
+                    let mut response = response_of(request, observations);
+                    response.read = read;
+                    landed.push(response);
                     #[cfg(feature = "replay")]
                     self.log.push(logged);
                 }
@@ -643,6 +649,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2, "asked at 1.1 s, not a period later");
+    }
+
+    /// AC/PROF-49
+    #[test]
+    fn a_read_says_when_it_landed_and_the_providers_cooldown() {
+        let (mut readers, mut returns, release, _) = hanging(Duration::from_secs(60), Duration::from_secs(1));
+        let t0 = Instant::now();
+        readers.ask(ProviderId(1), stamp(0), t0, stamp(0));
+        release.send(()).unwrap();
+        let read = returns.blocking_recv().expect("the read returns");
+        let landed = readers.returned(read, after(t0, 300), stamp(300));
+        assert_eq!(landed.iter().find_map(|response| response.read), Some((stamp(300), Duration::from_secs(60))));
     }
 
     /// AC/MEAS-22

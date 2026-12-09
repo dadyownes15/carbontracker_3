@@ -114,7 +114,7 @@ def test_report_reads_a_projects_runs_from_its_folder(tmp_path):
     CarbonTracker(log_dir=tmp_path / "b", project="codeq", **PINNED).stop()
     CarbonTracker(log_dir=tmp_path / "c", project="paper", **PINNED).stop()
     found = report(project="codeq")
-    assert found.total.runs == 2
+    assert len(found.select(complete=True)) == 2
     assert sorted((run.project, run.name or "") for run in found.runs) == [("codeq", ""), ("codeq", "first")]
 
 
@@ -125,7 +125,7 @@ def test_report_with_paths_keeps_only_the_projects_runs(tmp_path):
     CarbonTracker(log_dir=tmp_path / "logs", **PINNED).stop()
     found = report(tmp_path / "logs", project="codeq")
     assert [run.project for run in found.runs] == ["codeq"]
-    assert found.total.runs == 1
+    assert len(found.select(complete=True)) == 1
 
 
 # AC/PRJ-21

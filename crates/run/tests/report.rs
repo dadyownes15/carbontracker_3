@@ -112,6 +112,39 @@ fn the_v1_fixture_reads_as_one_complete_run() {
     assert_eq!((spans[0].path.as_str(), spans[0].count), ("epoch", 2));
 }
 
+/// AC/PY-62
+#[test]
+fn a_run_keeps_its_catalog_and_settled_spans_with_their_times() {
+    let text = std::fs::read_to_string(FIXTURE).unwrap();
+    let report = report(&[("golden.jsonl", text)]);
+    let run = &report.runs[0];
+    assert!(run.catalog.as_ref().is_some_and(|catalog| !catalog.sources.is_empty()));
+    assert_eq!(run.epochs.as_ref().map(|epochs| epochs.planned), Some(10));
+    // Span 2 never settled, so only the two epochs are kept, by start.
+    let spans: Vec<(u64, &str, Option<u64>)> =
+        run.spans.iter().map(|span| (span.id, span.settled.name.as_str(), span.parent)).collect();
+    assert_eq!(spans, [(1, "epoch", None), (3, "epoch", None)]);
+    assert_eq!(run.spans[0].started.to_rfc3339(), "2025-10-25T08:12:04+00:00");
+    assert_eq!(run.spans[0].stopped.map(|at| at.to_rfc3339()).as_deref(), Some("2025-10-25T08:13:04+00:00"));
+    assert_eq!(run.last.to_rfc3339(), "2025-10-25T08:14:05+00:00");
+}
+
+/// AC/PY-64
+#[test]
+fn readings_are_each_sources_samples_and_failed_reads() {
+    let text = std::fs::read_to_string(FIXTURE).unwrap();
+    let found = carbontracker_run::readings(&text).unwrap();
+    let cpu = &found["3.0"];
+    assert_eq!(cpu.samples.len(), 1);
+    assert_eq!(cpu.samples[0].1, 3.21);
+    assert_eq!(cpu.failures.len(), 1);
+    assert_eq!(cpu.failures[0].1.detail.as_deref(), Some("the driver exploded"));
+    let grid = &found["7.0"];
+    assert!(grid.samples.is_empty());
+    assert_eq!(grid.failures.len(), 2);
+    assert!(carbontracker_run::readings("not json\n").is_err());
+}
+
 /// AC/FE-22
 #[test]
 fn the_total_sums_session_lines_and_leaves_incomplete_runs_out() {

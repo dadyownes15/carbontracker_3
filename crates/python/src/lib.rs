@@ -19,7 +19,7 @@ mod native {
     use pyo3::prelude::*;
 
     #[pymodule_export]
-    use crate::report::{equivalents, report};
+    use crate::report::{equivalents, readings, report};
     #[pymodule_export]
     use crate::tracker::Tracker;
 
