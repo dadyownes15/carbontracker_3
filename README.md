@@ -282,6 +282,21 @@ The training of models in this work is estimated to use 0.0000240 kWh of electri
 Only measured runs are summed, never predictions. From Python:
 `report("logs")`, or carbontracker 2's `parser.print_aggregate("logs")`.
 
+`report` also reads each run back in full: its spans and epochs, the usage of
+each device, and every raw reading.
+
+```python
+from carbontracker import report, Domain
+
+found = report("logs")
+print(found.citation())
+run = found.latest()
+run.usage.energy(Domain.GPU)        # kWh, all GPUs
+run.epoch_durations()               # seconds per epoch
+run.epoch_power(Domain.GPU)         # mean W per epoch
+run.samples(Domain.GPU)             # every raw reading
+```
+
 Each run leaves a folder in `logs/` with its record (`run-<id>.ct`) and what
 it printed (`output.log`). For a spreadsheet, group the spans and save CSV:
 

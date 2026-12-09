@@ -45,6 +45,25 @@ pub struct Run {
     /// What its emissions count: its intensity's unit. `None` without an
     /// intensity, and so without emissions.
     pub unit: Option<IntensityUnit>,
+    /// The epochs it was told to expect; `None` without epochs.
+    pub epochs: Option<record::Epochs>,
+    /// The sources it measured: its `catalog` line, if it wrote one.
+    pub catalog: Option<record::Catalog>,
+    /// Its settled spans, in the order they started.
+    pub spans: Vec<SettledSpan>,
+    /// When its last line was written.
+    pub last: DateTime<Utc>,
+}
+
+/// One settled span of a run, with the times its lines were written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettledSpan {
+    pub id: u64,
+    pub parent: Option<u64>,
+    pub started: DateTime<Utc>,
+    /// When it stopped; `None` if its `span_stopped` line is missing.
+    pub stopped: Option<DateTime<Utc>>,
+    pub settled: record::SpanSettled,
 }
 
 impl Run {
@@ -151,27 +170,47 @@ impl Report {
             outcome: None,
             session: None,
             unit,
+            epochs: header.epochs,
+            catalog: None,
+            spans: Vec::new(),
+            last: started,
         };
         let mut started_spans: HashMap<u64, (String, Option<u64>)> = HashMap::new();
+        let mut opened: HashMap<u64, DateTime<Utc>> = HashMap::new();
+        let mut stopped: HashMap<u64, DateTime<Utc>> = HashMap::new();
         let mut settled = 0;
         for record in lines {
+            run.last = run.last.max(record.at);
             match record.line {
+                Line::Catalog(catalog) => run.catalog = Some(catalog),
                 Line::SpanStarted(span) => {
                     if span.parent.is_none() && run.first_root_span.is_none() {
                         run.first_root_span = Some(span.name.clone());
                     }
+                    opened.insert(span.span, record.at);
                     started_spans.insert(span.span, (span.name, span.parent));
+                }
+                Line::SpanStopped(span) => {
+                    stopped.insert(span.span, record.at);
                 }
                 Line::SpanSettled(span) => {
                     let path = path(&started_spans, span.span, &span.name);
                     self.settle(path, unit, (started, settled), span.energy_kwh, span.emissions_g);
                     settled += 1;
+                    run.spans.push(SettledSpan {
+                        id: span.span,
+                        parent: started_spans.get(&span.span).and_then(|(_, parent)| *parent),
+                        started: opened.get(&span.span).copied().unwrap_or(record.at),
+                        stopped: stopped.get(&span.span).copied(),
+                        settled: span,
+                    });
                 }
                 Line::Outcome(outcome) => run.outcome = Some(outcome),
                 Line::Session(session) => run.session = Some(session),
                 _ => {}
             }
         }
+        run.spans.sort_by_key(|span| (span.started, span.id));
         let at = self.runs.partition_point(|other| other.started <= run.started);
         self.runs.insert(at, run);
         self.order_spans();
@@ -294,4 +333,31 @@ fn path(started: &HashMap<u64, (String, Option<u64>)>, span: u64, name: &str) ->
     }
     names.reverse();
     names.join("/")
+}
+
+/// One source's raw readings from a record: its samples, and the reads that
+/// failed, each at the time its readout line was written.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Readings {
+    pub samples: Vec<(DateTime<Utc>, f64)>,
+    pub failures: Vec<(DateTime<Utc>, record::Failed)>,
+}
+
+/// Every source's [Readings] in the record `text`, by source id, samples in
+/// time order. An error says why the record can't be read.
+pub fn readings(text: &str) -> Result<BTreeMap<String, Readings>, String> {
+    let mut found: BTreeMap<String, Readings> = BTreeMap::new();
+    for record in record::read(text)? {
+        let Line::Readout(readout) = record.line else { continue };
+        for (source, samples) in readout.samples {
+            found.entry(source).or_default().samples.extend(samples);
+        }
+        for (source, failed) in readout.failed {
+            found.entry(source).or_default().failures.push((record.at, failed));
+        }
+    }
+    for readings in found.values_mut() {
+        readings.samples.sort_by_key(|(at, _)| *at);
+    }
+    Ok(found)
 }

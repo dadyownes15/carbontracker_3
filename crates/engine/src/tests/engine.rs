@@ -266,6 +266,31 @@ fn the_opening_cut_reads_every_provider_at_once() {
     assert_eq!(driver.reads(GRID), 1);
 }
 
+/// The providers whose readouts have landed, in the order they landed.
+fn landed(driver: &mut Driver) -> Vec<ProviderId> {
+    driver
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            TrackerEvent::ReadoutLanded { outcomes, .. } => outcomes.keys().next().map(|source| source.provider()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// AC/MEAS-3
+#[test]
+fn readouts_land_in_the_order_their_reads_return() {
+    let mut driver = Driver::new(Setup { power: after(60_000), grid: after(60_000), ..Setup::default() });
+    // Both opening reads are out before either returns: the engine waits for neither.
+    assert_eq!((driver.reads(POWER), driver.reads(GRID)), (1, 1));
+
+    driver.returns(GRID, 5, 5);
+    assert_eq!(landed(&mut driver), [GRID], "the grid lands while power is still out");
+    driver.returns(POWER, 20, 20);
+    assert_eq!(landed(&mut driver), [GRID, POWER]);
+}
+
 /// AC/MEAS-98
 #[test]
 fn a_read_that_returned_in_time_lands_its_samples_however_late_the_engine_sees_it() {
