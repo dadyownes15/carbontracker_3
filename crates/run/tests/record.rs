@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use carbontracker::{
-    Failure, Skip, CatalogReport, Fidelity, GramsCo2e, GridLocation, SampleKind, Joules, Observation, PowerDomain,
+    Failure, Skip, CatalogReport, Fidelity, Grams, GridLocation, SampleKind, Joules, Observation, PowerDomain,
     PowerScope, ProviderError, ProviderId, ReadoutId, ReportWarning, Sample, SessionReport,
     SourceDescription, SourceId, SourceSelection, SpanId, SpanReport, Timestamp, TrackerError,
     TrackerEvent, Usage, Work,
@@ -24,6 +24,7 @@ use carbontracker::{
 use carbontracker_run::record;
 use carbontracker_run::{JsonlSink, Outcome, Sink, Started};
 use chrono::{DateTime, TimeDelta};
+use carbontracker::IntensityUnit;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/records");
 
@@ -86,7 +87,7 @@ fn power(device: &str, domain: PowerDomain) -> SourceDescription {
 fn usage(kwh: f64, grams: f64) -> Usage {
     Usage {
         energy: Joules::new(kwh * 3_600_000.0).unwrap(),
-        emissions: Some(GramsCo2e::new(grams).unwrap()),
+        emissions: Some(Grams::new(grams).unwrap()),
     }
 }
 
@@ -100,6 +101,7 @@ fn catalog() -> CatalogReport {
             zone_id: "DK-DK2".to_owned(),
         }),
         fidelity: Fidelity::Measured,
+        unit: IntensityUnit::GramsCo2eq,
     };
     catalog.sources.insert(grid(), dk2);
     let se3 = SourceDescription::Intensity {
@@ -107,6 +109,7 @@ fn catalog() -> CatalogReport {
             zone_id: "SE-SE3".to_owned(),
         }),
         fidelity: Fidelity::Measured,
+        unit: IntensityUnit::GramsCo2eq,
     };
     catalog.sources.insert(north(), se3);
     catalog.pairs = HashMap::from([(cpu(), grid()), (gpu(), north())]);
@@ -462,22 +465,31 @@ fn the_current_golden_reads_back_as_what_the_run_was_given() {
     assert_eq!(lines[1], &record::Line::Probe(probe()));
 
     let record::Line::Catalog(catalog) = lines[2] else { panic!("{:?}", lines[2]) };
-    let typed: Vec<_> = catalog
-        .sources
-        .iter()
-        .map(|source| {
-            (source.id.as_str(), source.provider.as_str(), source.role, source.domain, source.scope, source.unit, source.fidelity)
-        })
-        .collect();
-    use record::{Domain, Fidelity::Measured, Role, Scope::DeviceTotal, Unit};
+    use record::{Domain, Fidelity::Measured, Grid, IntensityUnit, PowerUnit, Scope::DeviceTotal, Source};
+    let power = |id: &str, provider: &str, device: &str, domain| Source::Power {
+        id: id.to_owned(),
+        provider: provider.to_owned(),
+        device: device.to_owned(),
+        domain,
+        scope: DeviceTotal,
+        unit: PowerUnit::Watts,
+        fidelity: Measured,
+    };
+    let intensity = |id: &str, zone: &str| Source::Intensity {
+        id: id.to_owned(),
+        provider: "electricity-maps".to_owned(),
+        location: Some(Grid::Zone(zone.to_owned())),
+        unit: IntensityUnit::GramsCo2eq,
+        fidelity: Measured,
+    };
     assert_eq!(
-        typed,
+        catalog.sources,
         [
-            ("3.0", "macmon", Role::Power, Some(Domain::Cpu), Some(DeviceTotal), Unit::Watts, Measured),
-            ("4.0", "nvml-energy", Role::Power, Some(Domain::Gpu), Some(DeviceTotal), Unit::Watts, Measured),
-            ("5.0", "macmon", Role::Power, Some(Domain::Ram), Some(DeviceTotal), Unit::Watts, Measured),
-            ("7.0", "electricity-maps", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
-            ("8.0", "electricity-maps", Role::Intensity, None, None, Unit::GramsPerKwh, Measured),
+            power("3.0", "macmon", "Apple M2 Pro", Domain::Cpu),
+            power("4.0", "nvml-energy", "NVIDIA A100", Domain::Gpu),
+            power("5.0", "macmon", "Apple M2 Pro", Domain::Ram),
+            intensity("7.0", "DK-DK2"),
+            intensity("8.0", "SE-SE3"),
         ]
     );
 

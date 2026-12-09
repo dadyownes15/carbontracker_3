@@ -178,6 +178,7 @@ impl ConsoleSink {
                     "Actual consumption:",
                     report.duration,
                     report.total,
+                    presentation::unit::unit_of(&report.intensities),
                     layout,
                     equivalents,
                 );

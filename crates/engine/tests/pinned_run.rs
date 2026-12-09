@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
+use carbontracker::IntensityUnit;
 
 use carbontracker::{
     Announcements, Fidelity, GridLocation, PowerDomain, PowerScope, Provider, ProviderError,
@@ -70,6 +71,7 @@ fn pinned_sources() -> Sources {
         SourceDescription::Intensity {
             location: Some(GridLocation::Global),
             fidelity: Fidelity::Stated,
+            unit: IntensityUnit::GramsCo2eq,
         },
     );
     sources

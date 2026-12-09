@@ -15,6 +15,7 @@ use crate::adapters::intensity::electricity_maps::ForecastProbe;
 use crate::adapters::intensity::energinet::{probe_energinet, probe_energinet_forecast, ENERGINET};
 use crate::domain::location::{Coordinates, CountryCode, Estimate, Location};
 use crate::ports::{Outcome, Probed};
+use carbontracker::IntensityUnit;
 
 const ID: ProviderId = ProviderId(99);
 const CO2EMIS: &str = include_str!("fixtures/energinet/co2emis.json");
@@ -97,10 +98,12 @@ async fn requests(server: &MockServer) -> Vec<Request> {
     server.received_requests().await.unwrap()
 }
 
+/// AC/PROV-56: Energinet's figures count CO2 alone.
 fn description(area: &str) -> SourceDescription {
     SourceDescription::Intensity {
         location: Some(GridLocation::Zone { zone_id: format!("DK-{area}") }),
         fidelity: Fidelity::Measured,
+        unit: IntensityUnit::GramsCo2,
     }
 }
 

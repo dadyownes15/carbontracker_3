@@ -28,11 +28,11 @@ pub use sample_store::TimeInterval;
 pub use sample_store::{Sample, SampleKind, SampleStore, SampleStoreError};
 pub use session::Session;
 pub use source::{
-    CatalogReport, Fidelity, GridLocation, GridLocationError, PowerDomain, PowerScope, ProviderId,
+    CatalogReport, Fidelity, GridLocation, GridLocationError, IntensityUnit, PowerDomain, PowerScope, ProviderId,
     SourceCatalog, SourceDescription, SourceId, SourceKind, SourceSelection,
 };
 pub use timeline::SpanId;
 pub use units::{
-    GramsCo2e, GramsCo2ePerKwh, Joules, KilowattHours, Timestamp, UnitError, Watts,
+    Grams, GramsPerKwh, Joules, KilowattHours, Timestamp, UnitError, Watts,
 };
 pub use work::{Work, WorkEntry};

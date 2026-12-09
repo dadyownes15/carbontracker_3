@@ -22,6 +22,7 @@ use crate::domain::{
 };
 use crate::ports::outbound::{Provider, ProviderResponse};
 use crate::sources::Sources;
+use crate::IntensityUnit;
 
 const POWER: ProviderId = ProviderId(1);
 const GRID: ProviderId = ProviderId(2);
@@ -58,7 +59,7 @@ fn power() -> SourceDescription {
 }
 
 fn grid() -> SourceDescription {
-    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated }
+    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq }
 }
 
 /// What a test sets up: each provider's cooldown and policy, how many power

@@ -2,7 +2,7 @@
 //! depends on the host's hardware or the network.
 
 use carbontracker::{
-    start, Fidelity, GramsCo2ePerKwh, GridLocation, PowerDomain, PowerScope, SourceDescription, TrackerConfig, Watts,
+    start, Fidelity, GramsPerKwh, GridLocation, PowerDomain, PowerScope, SourceDescription, TrackerConfig, Watts,
 };
 use carbontracker_providers::{Pinned, ProbeConfig, ProbeProgress, ProviderRegistry, Verdict};
 
@@ -10,7 +10,7 @@ fn pinned() -> ProbeConfig {
     ProbeConfig {
         pinned: Pinned {
             power: Some(Watts::new(10.0).unwrap()),
-            intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()),
+            intensity: Some(GramsPerKwh::new(100.0).unwrap()),
             ..Pinned::default()
         },
         ..ProbeConfig::default()
@@ -49,7 +49,7 @@ async fn progress_reports_each_candidate_tried_and_decided() {
 
 /// AC/PROV-1
 /// Regression: the `Global` fallback and a zone source both resolved, and
-/// hash order picked between them (171 vs 475 gCO2/kWh across runs).
+/// hash order picked between them (171 vs 475 g/kWh across runs).
 #[tokio::test]
 async fn exactly_one_intensity_resolves() {
     let mut config = pinned();
@@ -87,7 +87,7 @@ fn an_invalid_zone_is_refused_before_probing() {
 /// Only the intensity pinned, so every power candidate on this host is tried.
 fn power_probed() -> ProbeConfig {
     ProbeConfig {
-        pinned: Pinned { intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()), ..Pinned::default() },
+        pinned: Pinned { intensity: Some(GramsPerKwh::new(100.0).unwrap()), ..Pinned::default() },
         ..ProbeConfig::default()
     }
 }

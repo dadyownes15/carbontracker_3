@@ -14,6 +14,7 @@ use carbontracker::{
 
 use crate::adapters::intensity::energy_charts::{probe_energy_charts, probe_energy_charts_forecast};
 use crate::domain::location::Location;
+use carbontracker::IntensityUnit;
 
 const CO2EQ: &str = include_str!("fixtures/energy-charts-co2eq.json");
 pub(super) const CO2EQ_PATH: &str = "/co2eq";
@@ -94,7 +95,8 @@ async fn a_finer_zone_is_served_as_its_country_from_the_latest_begun_interval() 
         description,
         &SourceDescription::Intensity {
             location: Some(GridLocation::Country { country_code: "SE".to_owned() }),
-            fidelity: Fidelity::Measured
+            fidelity: Fidelity::Measured,
+            unit: IntensityUnit::GramsCo2eq,
         },
         "described as the country, not the zone asked for"
     );

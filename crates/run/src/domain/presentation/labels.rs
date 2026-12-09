@@ -15,7 +15,7 @@ pub fn label(description: &SourceDescription) -> String {
         SourceDescription::Power { device_name, domain, scope, fidelity, .. } => {
             power_label(device_name, &[*domain], scope, *fidelity)
         }
-        SourceDescription::Intensity { location, fidelity } => {
+        SourceDescription::Intensity { location, fidelity, .. } => {
             let grid = match location {
                 Some(GridLocation::Global) | None => "world-average grid".to_owned(),
                 Some(location) => format!("grid {location}"),
@@ -161,7 +161,7 @@ pub fn probe_step(step: &ProbeProgress) -> String {
 mod tests {
     use std::time::Duration;
 
-    use carbontracker::{ProviderId, SampleKind};
+    use carbontracker::{IntensityUnit, ProviderId, SampleKind};
     use carbontracker_providers::Location;
 
     use super::*;
@@ -171,7 +171,7 @@ mod tests {
     }
 
     fn grid(location: Option<GridLocation>, fidelity: Fidelity) -> SourceDescription {
-        SourceDescription::Intensity { location, fidelity }
+        SourceDescription::Intensity { location, fidelity, unit: IntensityUnit::GramsCo2eq }
     }
 
     fn id(provider: usize, slot: u16) -> SourceId {

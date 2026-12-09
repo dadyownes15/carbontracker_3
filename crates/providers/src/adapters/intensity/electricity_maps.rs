@@ -15,7 +15,7 @@ use crate::domain::config::ApiKey;
 use crate::domain::location::Location;
 use crate::ports::{Outcome, Probed};
 use carbontracker::{Cooldown, Provider, ProviderError, ProviderId, ProviderResponse, Reading, Sample, SourceId};
-use carbontracker::{Fidelity, GridLocation, SourceDescription, Timestamp};
+use carbontracker::{Fidelity, GridLocation, IntensityUnit, SourceDescription, Timestamp};
 
 /// Electricity Maps publishes far less often; reading faster would spend the
 /// API's request allowance for nothing.
@@ -25,6 +25,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const ELECTRICITY_MAPS_URL: &str = "https://api.electricitymaps.com/v3";
 /// The environment variable that replaces [ELECTRICITY_MAPS_URL].
 pub const URL_VARIABLE: &str = "CARBONTRACKER_EM_URL";
+/// Asked for lifecycle figures, so they count CO2 equivalents.
+pub(crate) const UNIT: IntensityUnit = IntensityUnit::GramsCo2eq;
 /// The only horizons the forecast endpoint accepts.
 const FORECAST_HORIZON_HOURS: [u64; 4] = [6, 24, 48, 72];
 
@@ -288,7 +290,11 @@ pub(crate) async fn probe_electricity_maps(
         last: None,
     };
     let description =
-        SourceDescription::Intensity { location: Some(GridLocation::Zone { zone_id: zone }), fidelity: Fidelity::Measured };
+        SourceDescription::Intensity {
+        location: Some(GridLocation::Zone { zone_id: zone }),
+        fidelity: Fidelity::Measured,
+        unit: UNIT,
+    };
     Ok((Outcome::single(sid, description, provider), g_per_kwh))
 }
 

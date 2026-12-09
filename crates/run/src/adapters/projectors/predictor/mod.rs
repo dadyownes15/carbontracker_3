@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use carbontracker::{Sample, SpanId, SpanReport, TrackerEvent, Usage};
+use carbontracker::{IntensityUnit, Sample, SpanId, SpanReport, TrackerEvent, Usage};
 use carbontracker_providers::{ForecastReport, Forecaster};
 
 use crate::domain::item::{Block, Item, Layout};
@@ -153,7 +153,8 @@ impl Predictor {
         self.give_up_at = None;
         let prediction = self.predict_from(&measured, epochs);
         self.prediction = Some(prediction.clone());
-        vec![Box::new(Predicted { epochs, prediction })]
+        let unit = self.settled.values().find_map(|report| presentation::unit::unit_of(&report.intensities));
+        vec![Box::new(Predicted { epochs, prediction, unit })]
     }
 
     /// Takes the latest forecast, if one has been fetched. Never waits.
@@ -226,6 +227,8 @@ impl Projection for Predictor {
 struct Predicted {
     epochs: usize,
     prediction: Prediction,
+    /// What its emissions count: the measured epochs' intensity's unit.
+    unit: Option<IntensityUnit>,
 }
 
 impl Block for Predicted {
@@ -247,6 +250,7 @@ impl Block for Predicted {
                     &title,
                     self.prediction.duration,
                     usage,
+                    self.unit,
                     layout,
                     *equivalents,
                 )
@@ -256,7 +260,7 @@ impl Block for Predicted {
                     intensity: None,
                     logs: None,
                 };
-                presentation::consumption(&title, self.prediction.duration, usage, layout, true)
+                presentation::consumption(&title, self.prediction.duration, usage, self.unit, layout, true)
             }
         };
         vec![format!("{PREFIX}\n{block}")]
@@ -275,7 +279,7 @@ mod tests {
     use std::sync::Mutex;
 
     use carbontracker::{
-        CatalogReport, Fidelity, GramsCo2e, GridLocation, Joules,
+        CatalogReport, Fidelity, Grams, GridLocation, Joules,
         SourceSelection,
     };
 
@@ -366,7 +370,7 @@ mod tests {
     fn settled(id: usize, kwh: f64) -> Item {
         let usage = Usage {
             energy: Joules::new(kwh * 3_600_000.0).unwrap(),
-            emissions: Some(GramsCo2e::new(kwh * 100.0).unwrap()),
+            emissions: Some(Grams::new(kwh * 100.0).unwrap()),
         };
         Item::Event(TrackerEvent::SpanSettled {
             report: Arc::new(SpanReport {

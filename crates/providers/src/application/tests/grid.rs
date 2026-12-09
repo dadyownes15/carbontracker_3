@@ -9,7 +9,7 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use carbontracker::{
-    Fidelity, GramsCo2ePerKwh, GridLocation, SourceDescription, SourceKind, Watts,
+    Fidelity, GramsPerKwh, GridLocation, SourceDescription, SourceKind, Watts,
 };
 
 use carbontracker::{Cooldown, Reading, SourceId};
@@ -21,6 +21,7 @@ use crate::adapters::intensity::neso::NESO;
 use crate::application::registry::{ELECTRICITY_MAPS, ENERGINET_ID, GLOBAL_AVERAGE};
 use crate::application::Endpoints;
 use crate::*;
+use carbontracker::IntensityUnit;
 
 const KEY: &str = "test-key";
 const IPINFO: &str = include_str!("fixtures/ipinfo.json");
@@ -177,7 +178,8 @@ async fn no_config_with_a_key_bills_and_forecasts_the_estimated_zone() {
     assert_eq!(verdict(&resolution, "projection"), Verdict::Covered);
 
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK-DK2")), fidelity: Fidelity::Measured });
+    // AC/PROV-56
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK-DK2")), fidelity: Fidelity::Measured, unit: IntensityUnit::GramsCo2eq });
     assert_eq!((forecast.location(), forecast.fidelity()), (Some(&zone("DK-DK2")), Fidelity::Measured));
     // The answer reaches less far than the configured day.
     assert!(forecast.horizon() < GridConfig::default().forecast_horizon, "{:?}", forecast.horizon());
@@ -203,7 +205,8 @@ async fn no_config_and_no_key_bills_the_estimated_country_average() {
     assert_eq!(verdict(&resolution, "projection"), projecting);
 
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: Some(country("DK")), fidelity: Fidelity::Modelled });
+    // AC/PROV-56
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(country("DK")), fidelity: Fidelity::Modelled, unit: IntensityUnit::GramsCo2eq });
     assert_eq!(forecast.location(), Some(&country("DK")), "the projection is on the intensity's grid");
     assert_eq!(requests_to(&server, LATEST_PATH).await + requests_to(&server, FORECAST_PATH).await, 0);
 }
@@ -226,7 +229,7 @@ async fn a_stated_location_is_never_estimated() {
 #[tokio::test]
 async fn a_stated_global_or_pinned_intensity_touches_no_network() {
     let mut pinned = config(None, true);
-    pinned.pinned.intensity = Some(GramsCo2ePerKwh::new(100.0).unwrap());
+    pinned.pinned.intensity = Some(GramsPerKwh::new(100.0).unwrap());
     let mut pinned_and_stated = pinned.clone();
     pinned_and_stated.grid.location = Some(zone("DK-DK2"));
 
@@ -253,14 +256,15 @@ async fn a_stated_global_or_pinned_intensity_touches_no_network() {
 /// AC/PROV-54
 #[tokio::test]
 async fn a_stated_intensity_describes_only_the_grid_it_was_given() {
+    // AC/PROV-57: and says nothing of what its grams count.
     for (location, expected) in [(None, None), (Some(country("DK")), Some(country("DK")))] {
         let mut stated = config(location, false);
-        stated.pinned.intensity = Some(GramsCo2ePerKwh::new(120.0).unwrap());
+        stated.pinned.intensity = Some(GramsPerKwh::new(120.0).unwrap());
         let server = MockServer::start().await;
         let resolution = probe(&server, stated).await;
 
         let (intensity, forecaster) = grid_sources(&resolution);
-        let described = SourceDescription::Intensity { location: expected.clone(), fidelity: Fidelity::Stated };
+        let described = SourceDescription::Intensity { location: expected.clone(), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq };
         assert_eq!(intensity, described);
         assert_eq!(forecaster.location(), expected.as_ref());
         let report = forecast(&forecaster).await.expect("a flat curve");
@@ -273,9 +277,9 @@ async fn a_stated_intensity_describes_only_the_grid_it_was_given() {
 /// AC/PROV-18 AC/PROV-54
 #[tokio::test]
 async fn a_stated_intensity_s_forecast_is_never_assumed() {
-    for figure in [120.0, WORLD_AVERAGE_G_CO2_PER_KWH] {
+    for figure in [120.0, WORLD_AVERAGE_G_PER_KWH] {
         let mut stated = config(None, false);
-        stated.pinned.intensity = Some(GramsCo2ePerKwh::new(figure).unwrap());
+        stated.pinned.intensity = Some(GramsPerKwh::new(figure).unwrap());
         let server = MockServer::start().await;
         let (intensity, forecast) = grid_sources(&probe(&server, stated).await);
         assert_eq!(intensity.fidelity(), Fidelity::Stated);
@@ -331,11 +335,12 @@ async fn an_ip_service_that_is_slow_failing_or_countryless_falls_to_the_global_a
         assert!(serving(&resolution, "projection"));
 
         let (intensity, _) = grid_sources(&resolution);
-        assert_eq!(intensity, SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed });
+        // AC/PROV-56
+        assert_eq!(intensity, SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed, unit: IntensityUnit::GramsCo2eq });
         let mut global = resolution.providers.remove(&GLOBAL_AVERAGE).expect("the global average serves");
         let read = global.read().unwrap();
         assert!(
-            matches!(read.get(SourceId::new(GLOBAL_AVERAGE, 0)), Some(Reading::Samples(samples)) if samples[0].value() == 475.0),
+            matches!(read.get(SourceId::new(GLOBAL_AVERAGE, 0)), Some(Reading::Samples(samples)) if samples[0].value() == 471.0),
             "{read:?}"
         );
     }
@@ -355,7 +360,8 @@ async fn coordinates_no_source_covers_fall_to_the_global_average_without_a_reque
     assert!(serving(&resolution, "global-average"));
     assert!(server.received_requests().await.unwrap().is_empty(), "{:?}", resolution.candidates());
     let (intensity, _) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed });
+    // AC/PROV-56
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed, unit: IntensityUnit::GramsCo2eq });
 }
 
 /// AC/PROV-7 AC/PROV-8 AC/PROV-53
@@ -397,7 +403,8 @@ async fn a_key_refused_the_precise_zone_falls_back_to_the_country_zone() {
     assert!(serving(&resolution, "electricity-maps"), "{:?}", resolution.candidates());
     assert!(serving(&resolution, "electricity-maps-forecast"), "{:?}", resolution.candidates());
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK")), fidelity: Fidelity::Measured });
+    // AC/PROV-56
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK")), fidelity: Fidelity::Measured, unit: IntensityUnit::GramsCo2eq });
     assert_eq!(forecast.location(), Some(&zone("DK")));
 }
 
@@ -567,7 +574,7 @@ async fn the_forecaster_names_the_candidate_behind_it() {
     serve_by_coordinates(&server, LATEST_PATH, ok(LATEST)).await;
     serve_by_coordinates(&server, FORECAST_PATH, ok(forecast_answer("DK-DK2"))).await;
     let mut pinned = config(None, false);
-    pinned.pinned.intensity = Some(GramsCo2ePerKwh::new(100.0).unwrap());
+    pinned.pinned.intensity = Some(GramsPerKwh::new(100.0).unwrap());
 
     for (config, candidate) in
         [(config(None, true), "electricity-maps-forecast"), (config(None, false), "projection"), (pinned, "static")]
@@ -693,7 +700,8 @@ async fn with_no_key_energinet_bills_and_forecasts_the_estimated_danish_grid() {
     assert_eq!(requests_to(&server, super::energy_charts::CO2EQ_PATH).await, 0, "the operator comes before the aggregator");
 
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK-DK2")), fidelity: Fidelity::Measured });
+    // AC/PROV-56: Energinet counts CO2 alone.
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(zone("DK-DK2")), fidelity: Fidelity::Measured, unit: IntensityUnit::GramsCo2 });
     assert_eq!(
         (forecast.location(), forecast.fidelity(), forecast.served_by()),
         (Some(&zone("DK-DK2")), Fidelity::Measured, "energinet-forecast")
@@ -778,7 +786,8 @@ async fn a_country_only_energy_charts_publishes_is_billed_and_forecast_from_it()
     assert!(serving(&resolution, ENERGY_CHARTS), "{:?}", resolution.candidates());
     assert_eq!(verdict(&resolution, "country-average"), Verdict::Covered);
     let (intensity, forecast) = grid_sources(&resolution);
-    assert_eq!(intensity, SourceDescription::Intensity { location: Some(country("DE")), fidelity: Fidelity::Measured });
+    // AC/PROV-56
+    assert_eq!(intensity, SourceDescription::Intensity { location: Some(country("DE")), fidelity: Fidelity::Measured, unit: IntensityUnit::GramsCo2eq });
     assert_eq!(
         (forecast.location(), forecast.fidelity(), forecast.served_by()),
         (Some(&country("DE")), Fidelity::Measured, "energy-charts-forecast")

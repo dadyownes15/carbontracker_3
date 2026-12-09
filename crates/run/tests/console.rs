@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use carbontracker::{
-    CatalogReport, Failure, Fidelity, GridLocation, Joules, Observation, PowerDomain, PowerScope, ProviderError,
+    CatalogReport, Failure, Fidelity, GridLocation, IntensityUnit, Joules, Observation, PowerDomain, PowerScope, ProviderError,
     ProviderId, ReadoutId, ReportWarning, Sample, SampleKind, SessionReport, Skip, SourceDescription, SourceId,
     SourceSelection, SpanId, SpanReport, Timestamp, TrackerError, TrackerEvent, Usage, Work,
 };
@@ -46,7 +46,7 @@ fn power_sources() -> HashMap<SourceId, SourceDescription> {
 
 /// The intensity a report names: the world-average grid.
 fn intensity_sources() -> HashMap<SourceId, SourceDescription> {
-    let grid = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed };
+    let grid = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed, unit: IntensityUnit::GramsCo2eq };
     HashMap::from([(world(), grid)])
 }
 
@@ -367,4 +367,84 @@ fn a_blocks_warnings_print_without_the_block_at_quiet() {
         assert_eq!(warnings(&text), ["CarbonTracker: WARNING - the block rests on one epoch"], "{verbosity:?}: {text}");
         assert_eq!(text.contains("a block"), verbosity != Verbosity::Quiet, "{verbosity:?}: {text}");
     }
+}
+
+/// A run on a grid whose figures count `unit`, served by `provider`: its
+/// start, a reading of the grid, a settled epoch and the session's end, each
+/// with emissions.
+fn run_counting(provider: &'static str, unit: IntensityUnit) -> Vec<Item> {
+    let grid = SourceId::new(ProviderId(7), 0);
+    let dk1 = SourceDescription::Intensity {
+        location: Some(GridLocation::Zone { zone_id: "DK-DK1".to_owned() }),
+        fidelity: Fidelity::Measured,
+        unit,
+    };
+    let Item::Started(started) = started_on(None) else { unreachable!() };
+    let mut started = Started::clone(&started);
+    started.catalog.sources.remove(&world());
+    started.catalog.sources.insert(grid, dk1.clone());
+    started.served_by = HashMap::from([(nvml(), "nvml"), (grid, provider)]);
+    let usage = Usage { energy: Joules::new(36_000.0).unwrap(), emissions: Some(carbontracker::Grams::new(1.5).unwrap()) };
+    let intensities = HashMap::from([(grid, dk1)]);
+    vec![
+        Item::Started(Arc::new(started)),
+        Item::Event(TrackerEvent::ReadoutLanded {
+            readout: ReadoutId(1),
+            outcomes: Arc::new(HashMap::from([(grid, Observation::Samples(vec![Sample::new(t(1), 150.0)]))])),
+        }),
+        Item::Event(TrackerEvent::SpanSettled {
+            report: Arc::new(SpanReport {
+                span_id: SpanId::new(1),
+                span_name: "epoch".to_owned(),
+                per_source: HashMap::new(),
+                sources: power_sources(),
+                total: usage,
+                exclusive: usage,
+                intensities: intensities.clone(),
+                duration: Duration::from_secs(1),
+                samples: HashMap::new(),
+                warnings: Vec::new(),
+                selection: SourceSelection::All,
+            }),
+        }),
+        Item::Event(TrackerEvent::SessionEnded {
+            report: Arc::new(SessionReport {
+                per_source: HashMap::new(),
+                sources: power_sources(),
+                total: usage,
+                claimed: usage,
+                unclaimed: Usage { energy: Joules::new(0.0).unwrap(), emissions: None },
+                intensities,
+                duration: Duration::from_secs(1),
+                samples: HashMap::new(),
+                warnings: Vec::new(),
+            }),
+        }),
+    ]
+}
+
+/// AC/OUT-39: the reading, the settled span and the summary say what the
+/// grams count, as the grid's publisher states it; none hard-codes CO2eq.
+#[test]
+fn every_figure_names_its_intensitys_unit() {
+    let printed = |provider, unit| {
+        let (mut sink, out) = console(Verbosity::Everything);
+        for item in run_counting(provider, unit) {
+            deliver(&mut sink, &item).unwrap();
+        }
+        out.text()
+    };
+
+    let energinet = printed("energinet", IntensityUnit::GramsCo2);
+    for expected in ["grid DK-DK1 150 gCO2/kWh", "epoch settled: 0:00:01, 0.0100 kWh, 1.50 gCO2\n", "Intensity:  150 gCO2/kWh (average)", "CO2:        1.50 g"] {
+        assert!(energinet.contains(expected), "{expected:?} in {energinet}");
+    }
+    assert!(!energinet.contains("CO2eq"), "{energinet}");
+    assert!(!energinet.contains("equivalent to"), "the equivalents are in CO2eq: {energinet}");
+
+    let electricity_maps = printed("electricity-maps", IntensityUnit::GramsCo2eq);
+    for expected in ["grid DK-DK1 150 gCO2eq/kWh", "1.50 gCO2eq\n", "Intensity:  150 gCO2eq/kWh (average)", "CO2eq:      1.50 g"] {
+        assert!(electricity_maps.contains(expected), "{expected:?} in {electricity_maps}");
+    }
+
 }

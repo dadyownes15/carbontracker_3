@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use carbontracker::{GramsCo2ePerKwh, GridLocation, PowerDomain, SourceSelection, TrackerConfig, TrackerEvent, Watts};
+use carbontracker::{GramsPerKwh, GridLocation, PowerDomain, SourceSelection, TrackerConfig, TrackerEvent, Watts};
 use carbontracker_providers::{GridConfig, Pinned, ProbeConfig};
 use carbontracker_run::{
     LatestForecast, Console, ConsoleSink, Folder, Layout, Outcome, Predictor, RunConfig, Sink, Started, Verbosity,
@@ -24,7 +24,7 @@ fn probe() -> ProbeConfig {
         },
         pinned: Pinned {
             power: Some(Watts::new(10.0).unwrap()),
-            intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()),
+            intensity: Some(GramsPerKwh::new(100.0).unwrap()),
             ..Pinned::default()
         },
         ..ProbeConfig::default()

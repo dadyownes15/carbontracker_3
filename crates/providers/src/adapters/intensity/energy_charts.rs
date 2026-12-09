@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use carbontracker::{Cooldown, Provider, ProviderError, ProviderId, ProviderResponse, Reading, Sample, SourceId};
-use carbontracker::{Fidelity, GridLocation, SourceDescription, Timestamp};
+use carbontracker::{Fidelity, GridLocation, IntensityUnit, SourceDescription, Timestamp};
 
 use crate::adapters::intensity::electricity_maps::cut_to_horizon;
 use crate::application::forecaster::Fetch;
@@ -21,6 +21,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const ENERGY_CHARTS_URL: &str = "https://api.energy-charts.info";
 /// The candidate's name. Energy-Charts publishes CO2 equivalents.
 pub(crate) const ENERGY_CHARTS: &str = "energy-charts";
+/// Energy-Charts publishes CO2 equivalents; its method is unverified (#17).
+pub(crate) const UNIT: IntensityUnit = IntensityUnit::GramsCo2eq;
 
 /// The countries Energy-Charts publishes `co2eq` for, and its code for each.
 const COUNTRIES: [(&str, &str); 37] = [
@@ -153,6 +155,7 @@ pub(crate) async fn probe_energy_charts(
     let description = SourceDescription::Intensity {
         location: Some(GridLocation::Country { country_code: country.to_string() }),
         fidelity: Fidelity::Measured,
+        unit: UNIT,
     };
     Ok((Outcome::single(source, description, provider), g_per_kwh))
 }

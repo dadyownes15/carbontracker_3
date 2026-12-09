@@ -8,7 +8,9 @@ use std::time::Duration;
 use carbontracker::{Fidelity, GridLocation, PowerDomain, ProviderId, Sample, SourceDescription, SourceKind};
 use chrono::Utc;
 
-use crate::adapters::intensity::constant::{constant_intensity, WORLD_AVERAGE_G_CO2_PER_KWH};
+use crate::adapters::intensity::constant::{
+    constant_intensity, STATED_UNIT, WORLD_AVERAGE_G_PER_KWH, WORLD_AVERAGE_UNIT,
+};
 use crate::adapters::intensity::country_average::probe_country_average;
 use crate::adapters::intensity::electricity_maps::{
     probe_electricity_maps, probe_electricity_maps_forecast, Api, base_url, ForecastProbe,
@@ -296,7 +298,7 @@ async fn probe_intensity(
     if let Some(fixed) = config.pinned.intensity.map(|intensity| intensity.get()) {
         let stated = config.grid.location.clone();
         chain.probing("static");
-        let description = SourceDescription::Intensity { location: stated.clone(), fidelity: Fidelity::Stated };
+        let description = SourceDescription::Intensity { location: stated.clone(), fidelity: Fidelity::Stated, unit: STATED_UNIT };
         chain.take(STATIC_INTENSITY, "static", Ok(constant_intensity(STATIC_INTENSITY, fixed, description)));
         return Grid { g_per_kwh: fixed, location: stated, publisher: Publisher::Nobody };
     }
@@ -332,13 +334,17 @@ async fn probe_intensity(
         chain.record("global-average", Verdict::Covered);
     } else {
         chain.probing("global-average");
-        let world = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed };
-        let floor = constant_intensity(GLOBAL_AVERAGE, WORLD_AVERAGE_G_CO2_PER_KWH, world);
+        let world = SourceDescription::Intensity {
+            location: Some(GridLocation::Global),
+            fidelity: Fidelity::Assumed,
+            unit: WORLD_AVERAGE_UNIT,
+        };
+        let floor = constant_intensity(GLOBAL_AVERAGE, WORLD_AVERAGE_G_PER_KWH, world);
         chain.take(GLOBAL_AVERAGE, "global-average", Ok(floor));
     }
 
     resolved.unwrap_or(Grid {
-        g_per_kwh: WORLD_AVERAGE_G_CO2_PER_KWH,
+        g_per_kwh: WORLD_AVERAGE_G_PER_KWH,
         location: Some(GridLocation::Global),
         publisher: Publisher::Nobody,
     })
@@ -451,7 +457,7 @@ async fn probe_forecast(
 
     chain.probing("projection");
     // The global average held flat is a guess, not a projection of anything measured.
-    let fidelity = if grid.location == Some(GridLocation::Global) && grid.g_per_kwh == WORLD_AVERAGE_G_CO2_PER_KWH {
+    let fidelity = if grid.location == Some(GridLocation::Global) && grid.g_per_kwh == WORLD_AVERAGE_G_PER_KWH {
         Fidelity::Assumed
     } else {
         Fidelity::Modelled

@@ -144,17 +144,19 @@ nonnegative_unit!(
 );
 
 nonnegative_unit!(
-    /// Carbon emissions in grams of CO2 equivalent.
-    GramsCo2e,
-    unit = "grams CO2e",
-    symbol = "gCO2e"
+    /// Carbon emissions in grams. What the grams count is the intensity's
+    /// [`IntensityUnit`](crate::IntensityUnit).
+    Grams,
+    unit = "grams",
+    symbol = "g"
 );
 
 nonnegative_unit!(
-    /// Carbon intensity in grams of CO2 equivalent per kilowatt-hour.
-    GramsCo2ePerKwh,
-    unit = "grams CO2e per kilowatt-hour",
-    symbol = "gCO2e/kWh"
+    /// Carbon intensity in grams per kilowatt-hour. What the grams count is
+    /// the source's [`IntensityUnit`](crate::IntensityUnit).
+    GramsPerKwh,
+    unit = "grams per kilowatt-hour",
+    symbol = "g/kWh"
 );
 
 impl Watts {
@@ -185,8 +187,8 @@ impl Joules {
     }
 }
 
-impl GramsCo2e {
-    /// From `∫P·I dt`, with P in watts, I in gCO2e/kWh and t in seconds.
+impl Grams {
+    /// From `∫P·I dt`, with P in watts, I in g/kWh and t in seconds.
     /// Divides out J/kWh to get grams.
     pub fn from_power_intensity_integral(value: f64) -> Result<Self, UnitError> {
         Self::new(value / JOULES_PER_KILOWATT_HOUR)
@@ -198,7 +200,7 @@ impl KilowattHours {
         Joules::new(self.0 * JOULES_PER_KILOWATT_HOUR)
     }
 
-    pub fn emissions_at(self, intensity: GramsCo2ePerKwh) -> Result<GramsCo2e, UnitError> {
-        GramsCo2e::new(self.0 * intensity.get())
+    pub fn emissions_at(self, intensity: GramsPerKwh) -> Result<Grams, UnitError> {
+        Grams::new(self.0 * intensity.get())
     }
 }

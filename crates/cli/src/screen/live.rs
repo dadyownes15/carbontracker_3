@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use carbontracker::{Observation, SampleKind, SourceDescription, SourceId, Timestamp};
+use carbontracker::{IntensityUnit, Observation, SampleKind, SourceDescription, SourceId, Timestamp};
 use carbontracker_providers::Verdict;
 use carbontracker_run::presentation::PowerPart;
 use carbontracker_run::{presentation, ForecastSource};
@@ -103,7 +103,7 @@ pub struct KeyNote {
 struct Latest {
     /// The last sample, for a total's slope.
     last: Option<(Timestamp, f64)>,
-    /// Watts or gCO2eq/kWh.
+    /// Watts, or grams per kWh in the intensity's unit.
     value: Option<f64>,
     /// Why the last read failed; cleared by the next sample.
     failed: Option<String>,
@@ -228,12 +228,21 @@ impl Live {
         any.then_some(total)
     }
 
-    /// The latest grid intensity in gCO2eq/kWh.
+    /// The latest grid intensity, in its [unit](Self::unit) per kWh.
     pub fn intensity(&self) -> Option<f64> {
         self.intensity_source().and_then(|source| self.value(source))
     }
 
-    /// The emission rate now, in gCO2eq/h: power × PUE × intensity.
+    /// What the intensity's grams count; `None` without one.
+    pub fn unit(&self) -> Option<IntensityUnit> {
+        match self.intensity_source()?.description {
+            SourceDescription::Intensity { unit, .. } => Some(unit),
+            SourceDescription::Power { .. } => None,
+        }
+    }
+
+    /// The emission rate now, in grams of the [unit](Self::unit) an hour:
+    /// power × PUE × intensity.
     pub fn rate(&self) -> Option<f64> {
         Some(self.watts()? * self.pue * self.intensity()? / 1000.0)
     }
@@ -327,11 +336,14 @@ impl Live {
         let Some(source) = self.intensity_source() else { return Self::none("intensity") };
         let failure = self.failures(&[source]);
         let value = match self.intensity() {
-            Some(g) => stale(format!("{g:.0} gCO2eq/kWh"), failure.is_some()),
+            Some(g) => stale(format!("{g:.0} {}", presentation::unit::intensity_symbol(self.unit())), failure.is_some()),
             None => "…".to_owned(),
         };
-        let SourceDescription::Intensity { location, fidelity } = &source.description else { return Self::none("intensity") };
-        let by = presentation::provided(presentation::intensity_what(location.as_ref(), *fidelity), Some(source.served_by));
+        let SourceDescription::Intensity { location, fidelity, unit } = &source.description else {
+            return Self::none("intensity");
+        };
+        let what = presentation::intensity_what(location.as_ref(), *fidelity, *unit);
+        let by = presentation::provided(what, Some(source.served_by));
         KindLine { label: "intensity", value, how: Some(How::of(*fidelity)), by, failure }
     }
 
@@ -358,11 +370,14 @@ impl Live {
         (!failures.is_empty()).then(|| failures.join("; "))
     }
 
-    /// The emission line: `Emitting 12.3 gCO2eq/h right now`.
+    /// The emission line, in the intensity's unit: `Emitting 12.3 gCO2eq/h right now`.
     pub fn headline(&self) -> String {
         match (&self.error, self.rate()) {
             (Some(error), _) => format!("cannot check: {error}"),
-            (None, Some(rate)) => format!("Emitting {rate:.1} gCO2eq/h right now (PUE {})", self.pue),
+            (None, Some(rate)) => {
+                let grams = presentation::unit::emissions_symbol(self.unit());
+                format!("Emitting {rate:.1} {grams}/h right now (PUE {})", self.pue)
+            }
             (None, None) if self.started => match self.lines().into_iter().find_map(|line| line.failure) {
                 Some(failure) => format!("No rate yet: {failure}"),
                 None => "Waiting for the first readout…".to_owned(),
@@ -472,6 +487,7 @@ pub(crate) mod tests {
             description: SourceDescription::Intensity {
                 location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
                 fidelity,
+                unit: IntensityUnit::GramsCo2eq,
             },
             served_by: by,
         }

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use carbontracker::{
-    CatalogReport, Failure, Fidelity, GridLocation, Observation, PowerDomain, PowerScope, ProviderError, ReportWarning,
+    CatalogReport, Failure, Fidelity, GridLocation, IntensityUnit, Observation, PowerDomain, PowerScope, ProviderError, ReportWarning,
     SampleKind, SessionReport, Skip, SourceDescription, SourceId, SourceSelection, SpanReport, Timestamp, TrackerEvent,
     Usage, Work,
 };
@@ -222,37 +222,38 @@ fn source(id: SourceId, provider: &str, description: &SourceDescription) -> reco
     let provider = provider.to_owned();
     match description {
         SourceDescription::Power { device_name, domain: power_domain, scope, sample_kind, fidelity: how } => {
-            record::Source {
+            record::Source::Power {
                 id,
-                role: record::Role::Power,
                 provider,
-                device: Some(device_name.clone()),
-                domain: Some(domain(*power_domain)),
-                scope: Some(match scope {
+                device: device_name.clone(),
+                domain: domain(*power_domain),
+                scope: match scope {
                     PowerScope::DeviceTotal => record::Scope::DeviceTotal,
                     PowerScope::Process { .. } => record::Scope::Process,
                     PowerScope::Job { .. } => record::Scope::Job,
                     PowerScope::Container { .. } => record::Scope::Container,
-                }),
-                location: None,
+                },
                 unit: match sample_kind {
-                    SampleKind::Instant | SampleKind::Held => record::Unit::Watts,
-                    SampleKind::Total => record::Unit::Joules,
+                    SampleKind::Instant | SampleKind::Held => record::PowerUnit::Watts,
+                    SampleKind::Total => record::PowerUnit::Joules,
                 },
                 fidelity: fidelity(*how),
             }
         }
-        SourceDescription::Intensity { location, fidelity: how } => record::Source {
+        SourceDescription::Intensity { location, fidelity: how, unit: counts } => record::Source::Intensity {
             id,
-            role: record::Role::Intensity,
             provider,
-            device: None,
-            domain: None,
-            scope: None,
             location: location.as_ref().map(grid),
-            unit: record::Unit::GramsPerKwh,
+            unit: intensity_unit(*counts),
             fidelity: fidelity(*how),
         },
+    }
+}
+
+fn intensity_unit(unit: IntensityUnit) -> record::IntensityUnit {
+    match unit {
+        IntensityUnit::GramsCo2 => record::IntensityUnit::GramsCo2,
+        IntensityUnit::GramsCo2eq => record::IntensityUnit::GramsCo2eq,
     }
 }
 

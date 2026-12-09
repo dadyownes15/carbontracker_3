@@ -12,7 +12,7 @@ use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::session::{Relying, RequestId};
-use crate::domain::source::{GridLocation, SourceCatalog, SourceDescription};
+use crate::domain::source::{GridLocation, IntensityUnit, SourceCatalog, SourceDescription};
 use crate::domain::{
     Fidelity, PowerDomain, PowerScope, PowerUsageEffectiveness, ProviderId, ReadoutId, ReportWarning, Sample, SampleKind,
     SampleStore,
@@ -359,6 +359,7 @@ fn catalog(input: &Input) -> Result<SourceCatalog, String> {
                 SourceDescription::Intensity {
                     location: Some(GridLocation::Zone { zone_id: format!("replay {id}") }),
                     fidelity: Fidelity::Measured,
+                    unit: IntensityUnit::GramsCo2eq,
                 },
             ),
         };

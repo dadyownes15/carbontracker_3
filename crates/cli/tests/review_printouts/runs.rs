@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use carbontracker::{
-    Failure, CatalogReport, Fidelity, GramsCo2e, GridLocation, SampleKind, Joules, Observation,
+    Failure, CatalogReport, Fidelity, Grams, GridLocation, IntensityUnit, SampleKind, Joules, Observation,
     PowerDomain, PowerScope, ProviderError, ProviderId, ReadoutId, ReportWarning, Sample, SessionReport,
     SourceDescription, SourceId, SourceSelection, SpanId, SpanReport, Timestamp, TrackerError, TrackerEvent,
     Usage, Work,
@@ -575,7 +575,7 @@ fn nothing_found() -> Host {
 fn stated() -> Host {
     Host::new(vec![
         (id(5, 0), "static", power("static", PowerDomain::System, Fidelity::Stated)),
-        (id(12, 0), "static", SourceDescription::Intensity { location: None, fidelity: Fidelity::Stated }),
+        (id(12, 0), "static", SourceDescription::Intensity { location: None, fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq }),
     ])
 }
 
@@ -719,7 +719,7 @@ fn t(seconds: i64) -> Timestamp {
 }
 
 fn usage(kwh: f64, grams: f64) -> Usage {
-    Usage { energy: Joules::new(kwh * 3_600_000.0).unwrap(), emissions: Some(GramsCo2e::new(grams).unwrap()) }
+    Usage { energy: Joules::new(kwh * 3_600_000.0).unwrap(), emissions: Some(Grams::new(grams).unwrap()) }
 }
 
 fn zone(zone_id: &str) -> GridLocation {
@@ -738,7 +738,7 @@ fn power(device: &str, domain: PowerDomain, fidelity: Fidelity) -> SourceDescrip
 }
 
 fn intensity(location: GridLocation, fidelity: Fidelity) -> SourceDescription {
-    SourceDescription::Intensity { location: Some(location), fidelity }
+    SourceDescription::Intensity { location: Some(location), fidelity, unit: IntensityUnit::GramsCo2eq }
 }
 
 #[derive(Clone, Default)]
