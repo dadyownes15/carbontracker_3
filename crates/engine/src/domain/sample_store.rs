@@ -251,7 +251,7 @@ impl SampleStore {
     }
 }
 
-/// Whether a read landing `at`, current for `cooldown`, is current after `time`.
+/// Whether `time` is less than one cooldown after a read that landed at `at`.
 fn covers(at: Timestamp, cooldown: Duration, time: &Timestamp) -> bool {
     chrono::TimeDelta::from_std(cooldown).map_or(true, |cooldown| at + cooldown > *time)
 }
