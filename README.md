@@ -291,11 +291,10 @@ from carbontracker import report, Domain
 found = report("logs")
 print(found.citation())
 run = found.latest()
-run.usage.of(Domain.GPU).energy_kwh                    # kWh, all GPUs
-[epoch.usage.duration_s for epoch in run.epochs]        # seconds per epoch
-gpu = run.usage.of(Domain.GPU).devices[0]
-[epoch.usage.of(gpu).mean_power_w for epoch in run.epochs]
-run.usage.series(gpu).power().to_pandas()               # raw readings, in W
+run.usage.energy(Domain.GPU)        # kWh, all GPUs
+run.epoch_durations()               # seconds per epoch
+run.epoch_power(Domain.GPU)         # mean W per epoch
+run.samples(Domain.GPU)             # every raw reading
 ```
 
 Each run leaves a folder in `logs/` with its record (`run-<id>.ct`) and what

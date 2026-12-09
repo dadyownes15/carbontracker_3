@@ -3,40 +3,36 @@
     from carbontracker import report, Domain
 
     found = report("logs/")
-    found = report(project="saintslab/codeq")   # every run of it on this machine
-    found.usage.energy_kwh                      # the complete runs, summed
-    print(found)                                # the runs table
-    print(found.citation())                     # the sentence for a paper
+    print(found.citation())
 
     run = found.latest()
-    run.usage.of(Domain.GPU).energy_kwh
-    [epoch.usage.duration_s for epoch in run.epochs]
-    run.usage.series(run.usage.devices[0]).power()   # raw readings, in W
+    run.usage.energy(Domain.GPU)        # kWh, all GPUs
+    run.epoch_durations()               # s, one per epoch
+    run.epoch_power(Domain.GPU)         # mean W per epoch
+    run.samples(Domain.GPU)             # every raw reading
 
-A report holds runs, a run holds spans, and each of them has a ``Usage``:
-the one place numbers and readings live. ``Device`` and ``Intensity`` say
-which source; a ``Usage`` says how much it used and what it read over its
-window. Units are in the field names; times are UTC.
+A report holds runs, a run holds spans, and each has a ``Usage``: its
+totals and their breakdown per device, as the record stores them. Where a
+helper takes a ``part``, ``None`` means everything and a ``Domain`` sums its
+devices. Units are in the names; times are UTC.
 
 The read-back ``Usage`` and ``Span`` live in this module, apart from the
-tracker's ``carbontracker.Usage`` and ``carbontracker.Span``:
-
-    from carbontracker.report import Usage, Span
+tracker's ``carbontracker.Usage`` and ``carbontracker.Span``.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
+from typing import Dict, Iterator, List, NamedTuple, Optional, Union
 
 from . import _native
 
 __all__ = [
-    "Device", "Domain", "EmissionsUnit", "Failure", "Fidelity", "Intensity", "ReadFailure", "Report", "Run",
-    "Sample", "Series", "Span", "Unit", "Unreadable", "Usage", "report",
+    "Device", "DeviceUsage", "Domain", "EmissionsUnit", "Failure", "Fidelity", "Intensity", "ReadFailure",
+    "Report", "Run", "Sample", "Span", "Unreadable", "Usage", "report",
 ]
 
 EPOCH = "epoch"
@@ -77,17 +73,6 @@ class EmissionsUnit(str, Enum):
     CO2EQ = "gCO2eq"
 
 
-class Unit(str, Enum):
-    """The unit of a source's raw readings."""
-
-    WATTS = "W"
-    """Power at one moment."""
-    JOULES = "J"
-    """A running total of energy."""
-    GCO2_PER_KWH = "gCO2/kWh"
-    GCO2EQ_PER_KWH = "gCO2eq/kWh"
-
-
 class Failure(str, Enum):
     """Why a read failed."""
 
@@ -106,120 +91,68 @@ class Failure(str, Enum):
 
 # ── Sources ──────────────────────────────────────────────────────────
 
-@dataclass(frozen=True)
-class Intensity:
-    """Which intensity source, not how much. Hashable: a dict key."""
+class Intensity(NamedTuple):
+    """An intensity source. Hashable: a dict key."""
 
     id: str
     """The record's source id, e.g. ``"7.0"``."""
     name: str
-    """For people, e.g. ``"grid DK-DK2"``."""
+    """E.g. ``"grid DK-DK2"``."""
     fidelity: Fidelity
-    unit: Unit
 
 
-@dataclass(frozen=True)
-class Device:
-    """Which power source, not how much. Hashable: a dict key."""
+class Device(NamedTuple):
+    """A power source. Hashable: a dict key."""
 
     id: str
     """The record's source id, e.g. ``"3.0"``."""
     name: str
-    """The device, e.g. ``"NVIDIA A100 #0"``. Two domains of one chip share it."""
+    """E.g. ``"NVIDIA A100"``. Two domains of one chip share it."""
     domain: Domain
     fidelity: Fidelity
-    unit: Unit
-    """Of its raw readings: ``Unit.WATTS`` or ``Unit.JOULES``."""
     intensity: Optional[Intensity]
     """What its emissions were billed against."""
 
 
-Source = Union[Device, Intensity]
+Part = Union[Domain, Device, None]
 
 
 # ── Readings ─────────────────────────────────────────────────────────
 
 class Sample(NamedTuple):
     at: datetime
-    """UTC."""
+    source: Union[Device, Intensity]
     value: float
-    """In the series' unit."""
+    unit: str
+    """``"W"``, ``"J"`` (a running total), ``"gCO2/kWh"`` or ``"gCO2eq/kWh"``."""
 
 
-@dataclass(frozen=True)
-class Series:
-    """A source's raw readings, as read."""
-
-    unit: Unit
-    samples: List[Sample]
-    """By time."""
-
-    def power(self) -> Series:
-        """In W: unchanged for W; for J, the slope between consecutive
-        totals, stamped at the midpoint.
-
-        Raises:
-            ValueError: for an intensity's readings.
-        """
-        if self.unit is Unit.WATTS:
-            return self
-        if self.unit is not Unit.JOULES:
-            raise ValueError(f"readings in {self.unit.value} are not power")
-        slopes = []
-        for (t0, j0), (t1, j1) in zip(self.samples, self.samples[1:]):
-            seconds = (t1 - t0).total_seconds()
-            if seconds > 0:
-                slopes.append(Sample(t0 + (t1 - t0) / 2, (j1 - j0) / seconds))
-        return Series(Unit.WATTS, slopes)
-
-    def between(self, start: datetime, end: datetime) -> Series:
-        """The samples from ``start`` to ``end``, both included."""
-        return Series(self.unit, [sample for sample in self.samples if start <= sample.at <= end])
-
-    def to_pandas(self):
-        """Columns ``at`` and ``value``. Needs pandas."""
-        return _pandas().DataFrame(self.samples, columns=["at", "value"])
-
-    def __iter__(self) -> Iterator[Sample]:
-        return iter(self.samples)
-
-    def __len__(self) -> int:
-        return len(self.samples)
-
-
-@dataclass(frozen=True)
-class ReadFailure:
+class ReadFailure(NamedTuple):
     at: datetime
-    """When the readout that failed was written. UTC."""
+    """When the readout that failed was written."""
+    source: Union[Device, Intensity]
     failure: Failure
     detail: Optional[str]
     """The provider's message."""
 
 
-class _Readings:
-    """One run's raw readings, read from its file the first time any are
-    asked for, then kept."""
-
-    def __init__(self, file: str):
-        self.file = file
-        self._found: Optional[Dict[str, dict]] = None
-
-    def of(self, source_id: str) -> dict:
-        if self._found is None:
-            self._found = dict(_native.readings(self.file))
-        return self._found.get(source_id, {"samples": [], "failures": []})
-
-
-class _Window(NamedTuple):
-    """Where a usage's readings come from: one run's file, over a time span."""
-
-    readings: _Readings
-    start: datetime
-    end: datetime
-    sources: frozenset
-
-
 # ── Usage ────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class DeviceUsage:
+    """One device's part of a usage, as the record stores it."""
+
+    energy_kwh: float
+    emissions_g: Optional[float]
+    """``None`` where it had no intensity."""
+    duration_s: float
+    """The window's: the span's, the run's or the report's."""
+
+    @property
+    def mean_power_w(self) -> float:
+        """Energy over the window, in W; 0.0 over no time."""
+        return _watts(self.energy_kwh, self.duration_s)
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -231,78 +164,41 @@ class Usage:
     """``None`` if no intensity was known, or the grams count different things."""
     emissions_unit: Optional[EmissionsUnit]
     """What ``emissions_g`` counts; ``None`` without it."""
-    devices: List[Device]
-    """The power sources measured in this window."""
-    intensities: List[Intensity]
-    """What their emissions were billed against."""
+    per_device: Dict[Device, DeviceUsage]
+    """Each device measured in the window."""
+    intensities: Dict[Intensity, Optional[float]]
+    """Each intensity billed against, with its mean g/kWh over its devices."""
 
     @property
     def mean_power_w(self) -> float:
-        """``energy_kwh`` over ``duration_s``, in W; 0.0 over no time."""
-        return self.energy_kwh * 3.6e6 / self.duration_s if self.duration_s > 0 else 0.0
+        """Energy over duration, in W; 0.0 over no time."""
+        return _watts(self.energy_kwh, self.duration_s)
 
-    @property
-    def intensity_g_per_kwh(self) -> Optional[float]:
-        """``emissions_g`` over ``energy_kwh``; ``None`` without either."""
-        if self.emissions_g is None or self.energy_kwh <= 0:
-            return None
-        return self.emissions_g / self.energy_kwh
-
-    def of(self, part: Union[Domain, Device, Intensity, str]) -> Usage:
-        """Only that domain's devices, that device, or the devices billed
-        against that intensity. A string names a device or an intensity.
-
-        Raises:
-            KeyError: for a device or intensity not measured here.
-            ValueError: for a name that more than one device has.
-        """
+    def of(self, part: Part) -> Usage:
+        """Only that domain's devices, or only that device; zero when it
+        drew nothing here. ``None`` is the whole usage."""
+        if part is None:
+            return self
         if isinstance(part, Domain):
-            chosen = [device for device in self.devices if device.domain is part]
-        elif isinstance(part, Intensity):
-            if part not in self.intensities:
-                raise KeyError(part)
-            chosen = [device for device in self.devices if device.intensity == part]
+            chosen = {d: u for d, u in self.per_device.items() if d.domain is part}
+        elif isinstance(part, Device):
+            chosen = {d: u for d, u in self.per_device.items() if d == part}
         else:
-            source = self._source(part)
-            if isinstance(source, Intensity):
-                return self.of(source)
-            chosen = [source]
-        return self._only(chosen)
+            raise TypeError(f"a Domain, a Device or None, not {part!r}")
+        return _usage(self.duration_s, sum(u.energy_kwh for u in chosen.values()),
+                      _grams(u.emissions_g for u in chosen.values()), self.emissions_unit, chosen)
 
-    def by_device(self) -> Dict[Device, Usage]:
-        return {device: self._only([device]) for device in self.devices}
+    def energy(self, part: Part = None) -> float:
+        """kWh, of everything or of one domain or device."""
+        return self.of(part).energy_kwh
 
-    def by_domain(self) -> Dict[Domain, Usage]:
-        domains = dict.fromkeys(device.domain for device in self.devices)
-        return {domain: self.of(domain) for domain in domains}
+    def emissions(self, part: Part = None) -> Optional[float]:
+        """Grams, of everything or of one domain or device."""
+        return self.of(part).emissions_g
 
-    def series(self, source: Union[Device, Intensity, str]) -> Series:
-        """That source's raw readings in this window: W or J for a device,
-        g/kWh for an intensity. Read from the file(s) on first call, then
-        kept. Across several runs, each run's readings in time order."""
-        source = self._source(source)
-        samples = []
-        for window in self._windows:
-            if source in window.sources:
-                for at, value in window.readings.of(source.id)["samples"]:
-                    at = _time(at)
-                    if window.start <= at <= window.end:
-                        samples.append(Sample(at, value))
-        samples.sort(key=lambda sample: sample.at)
-        return Series(source.unit, samples)
-
-    def failures(self, source: Union[Device, Intensity, str]) -> List[ReadFailure]:
-        """That source's failed reads in this window."""
-        source = self._source(source)
-        found = []
-        for window in self._windows:
-            if source in window.sources:
-                for at, failure, detail in window.readings.of(source.id)["failures"]:
-                    at = _time(at)
-                    if window.start <= at <= window.end:
-                        found.append(ReadFailure(at, Failure(failure), detail))
-        found.sort(key=lambda failed: failed.at)
-        return found
+    def power(self, part: Part = None) -> float:
+        """Mean W over the window, of everything or of one domain or device."""
+        return self.of(part).mean_power_w
 
     def equivalents(self) -> Dict[str, float]:
         """``{"km travelled by car": 12.3, ...}``; empty without CO2eq."""
@@ -310,53 +206,19 @@ class Usage:
             return {}
         return dict(_native.equivalents(self.emissions_g))
 
-    # ── private ──
 
-    @classmethod
-    def _make(cls, duration_s, energy_kwh, emissions_g, emissions_unit, per_device, windows) -> Usage:
-        """A usage of ``per_device`` ({Device: (kWh, grams)}), read from ``windows``."""
-        devices = list(per_device)
-        intensities = list(dict.fromkeys(d.intensity for d in devices if d.intensity is not None))
-        usage = cls(duration_s, energy_kwh, emissions_g, emissions_unit if emissions_g is not None else None,
-                    devices, intensities)
-        object.__setattr__(usage, "_per_device", per_device)
-        object.__setattr__(usage, "_windows", windows)
-        return usage
-
-    def _only(self, devices: List[Device]) -> Usage:
-        per_device = {device: self._per_device[device] for device in devices}
-        energy = sum(kwh for kwh, _ in per_device.values())
-        return Usage._make(self.duration_s, energy, _grams(g for _, g in per_device.values()),
-                           self.emissions_unit, per_device, self._windows)
-
-    def _source(self, source: Union[Device, Intensity, str]) -> Source:
-        if isinstance(source, (Device, Intensity)):
-            if source not in self.devices and source not in self.intensities:
-                raise KeyError(source)
-            return source
-        named = [s for s in [*self.devices, *self.intensities] if s.name == source]
-        if not named:
-            raise KeyError(source)
-        if len(named) > 1:
-            domains = ", ".join(s.domain.value for s in named if isinstance(s, Device))
-            raise ValueError(f"{source!r} names more than one device ({domains}): pass the Device")
-        return named[0]
-
-
-# ── Report, Run, Span ────────────────────────────────────────────────
+# ── Span, Run, Report ────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class Span:
     """One finished span of a run. An epoch is a span named ``"epoch"``."""
 
     id: int
-    """Unique within the run."""
+    """Unique within the run; repeats share a name."""
     name: str
-    """``"epoch"``, ``"eval"``, …; repeats share it."""
     children: List[Span]
     """By start."""
     started: datetime
-    """UTC."""
     usage: Usage
 
     @property
@@ -379,11 +241,9 @@ class Run:
 
     file: str
     name: Optional[str]
-    """For people."""
     project: Optional[str]
     """E.g. ``"saintslab/codeq"``."""
     started: datetime
-    """UTC."""
     complete: bool
     """``False``: it never finished, and is left out of ``Report.usage``."""
     interrupted: bool
@@ -395,12 +255,12 @@ class Run:
     spans: List[Span]
     """Every finished span, epochs included, by start."""
 
-    @property
+    # spans and epochs
+
     def epochs(self) -> List[Span]:
-        """The spans named ``"epoch"``, by start: ``epochs[0]`` is the first."""
+        """The spans named ``"epoch"``, by start: ``epochs()[0]`` is the first."""
         return [span for span in self.spans if span.name == EPOCH]
 
-    @property
     def roots(self) -> List[Span]:
         """The spans with no parent."""
         return [span for span in self.spans if span.parent is None]
@@ -409,10 +269,52 @@ class Run:
         """Every span with that name, at any depth, by start."""
         return [span for span in self.spans if span.name == name]
 
+    def epoch_durations(self) -> List[float]:
+        """Seconds, one per epoch."""
+        return [epoch.usage.duration_s for epoch in self.epochs()]
+
+    def epoch_energy(self, part: Part = None) -> List[float]:
+        """kWh per epoch, of everything or of one domain or device."""
+        return [epoch.usage.energy(part) for epoch in self.epochs()]
+
+    def epoch_power(self, part: Part = None) -> List[float]:
+        """Mean W per epoch, of everything or of one domain or device."""
+        return [epoch.usage.power(part) for epoch in self.epochs()]
+
+    # devices
+
+    def devices(self, domain: Optional[Domain] = None) -> List[Device]:
+        """The devices the run measured, or one domain's."""
+        return [d for d in self._devices if domain is None or d.domain is domain]
+
+    def device(self, domain: Domain) -> Device:
+        """The run's only device of that domain.
+
+        Raises:
+            ValueError: when it has none, or more than one.
+        """
+        found = self.devices(domain)
+        if len(found) != 1:
+            names = ", ".join(d.name for d in found) or "none"
+            raise ValueError(f"{len(found)} {domain.value} devices ({names}): pick one from devices({domain})")
+        return found[0]
+
+    # readings
+
+    def samples(self, part: Union[Domain, Device, Intensity, None] = None) -> List[Sample]:
+        """Every raw reading in the run, by time, of everything or of one
+        domain, device or intensity. Read from the file on first call."""
+        return [s for s in self._readings()[0] if _matches(s.source, part)]
+
+    def failures(self, part: Union[Domain, Device, Intensity, None] = None) -> List[ReadFailure]:
+        """Every failed read in the run, by time, of everything or of one
+        domain, device or intensity."""
+        return [f for f in self._readings()[1] if _matches(f.source, part)]
+
     def to_pandas(self):
         """One row per span: ``id``, ``parent_id``, ``name``, ``started``,
-        ``duration_s``, ``energy_kwh``, ``emissions_g``, and the energy of
-        each device as ``"<device> (<domain>) energy_kwh"``. Needs pandas."""
+        ``duration_s``, ``energy_kwh``, ``emissions_g``, and each device's
+        energy as ``"<device> (<domain>) energy_kwh"``. Needs pandas."""
         rows = []
         for span in self.spans:
             row = {
@@ -424,11 +326,27 @@ class Run:
                 "energy_kwh": span.usage.energy_kwh,
                 "emissions_g": span.usage.emissions_g,
             }
-            for device in self.usage.devices:
-                used = span.usage._per_device.get(device)
-                row[f"{device.name} ({device.domain.value}) energy_kwh"] = used[0] if used else 0.0
+            for device in self._devices:
+                row[f"{device.name} ({device.domain.value}) energy_kwh"] = span.usage.energy(device)
             rows.append(row)
         return _pandas().DataFrame(rows)
+
+    def _readings(self):
+        cached = self.__dict__.get("_cache")
+        if cached is None:
+            sources = {**{i.id: i for i in self._intensities}, **{d.id: d for d in self._devices}}
+            samples, failures = [], []
+            for source_id, found in _native.readings(self.file).items():
+                source = sources.get(source_id)
+                if source is None:
+                    continue
+                unit = self._units[source_id]
+                samples += [Sample(_time(at), source, value, unit) for at, value in found["samples"]]
+                failures += [ReadFailure(_time(at), source, Failure(failure), detail)
+                             for at, failure, detail in found["failures"]]
+            cached = (sorted(samples, key=lambda s: s.at), sorted(failures, key=lambda f: f.at))
+            object.__setattr__(self, "_cache", cached)
+        return cached
 
 
 @dataclass(frozen=True)
@@ -458,10 +376,18 @@ class Report:
             raise LookupError("no runs")
         return max(self.runs, key=lambda run: run.started)
 
+    def energy(self, part: Optional[Domain] = None) -> float:
+        """kWh over the complete runs, of everything or of one domain."""
+        return self.usage.energy(part)
+
+    def emissions(self, part: Optional[Domain] = None) -> Optional[float]:
+        """Grams over the complete runs, of everything or of one domain."""
+        return self.usage.emissions(part)
+
     def select(self, *, project: Optional[str] = None, name: Optional[str] = None,
                complete: Optional[bool] = None, emissions_unit: Optional[EmissionsUnit] = None) -> Report:
-        """The runs that match, with ``usage``, tables and citation over them.
-        ``project`` takes the projects below it too."""
+        """The runs that match, read again, so usage, tables and citation
+        are over them alone. ``project`` takes the projects below it too."""
         def keep(run: Run) -> bool:
             return (
                 (project is None or run.project is not None
@@ -470,8 +396,7 @@ class Report:
                 and (complete is None or run.complete == complete)
                 and (emissions_unit is None or run.usage.emissions_unit == EmissionsUnit(emissions_unit))
             )
-        files = [run.file for run in self.runs if keep(run)]
-        return _report(_native.report(files, None))
+        return _report(_native.report([run.file for run in self.runs if keep(run)], None))
 
     def citation(self) -> str:
         """2.4.7's ``print_aggregate`` sentence, over ``usage``."""
@@ -533,62 +458,51 @@ def _report(raw: dict) -> Report:
     runs = [_run(item) for item in raw["runs"]]
     complete = [run.usage for run in runs if run.complete]
     units = {usage.emissions_unit for usage in complete if usage.emissions_g is not None}
-    per_device: Dict[Device, Tuple[float, Optional[float]]] = {}
+    duration = sum(usage.duration_s for usage in complete)
+    summed: Dict[Device, list] = {}
     for usage in complete:
-        for device, (kwh, grams) in usage._per_device.items():
-            known_kwh, known_grams = per_device.get(device, (0.0, None))
-            per_device[device] = (known_kwh + kwh, _grams([known_grams, grams]) if len(units) <= 1 else None)
-    total = Usage._make(
-        sum(usage.duration_s for usage in complete),
+        for device, used in usage.per_device.items():
+            kwh, grams = summed.get(device, (0.0, None))
+            summed[device] = (kwh + used.energy_kwh, _grams([grams, used.emissions_g]))
+    mixed = len(units) > 1
+    per_device = {d: DeviceUsage(kwh, None if mixed else grams, duration) for d, (kwh, grams) in summed.items()}
+    total = _usage(
+        duration,
         sum(usage.energy_kwh for usage in complete),
-        _grams(usage.emissions_g for usage in complete) if len(units) <= 1 else None,
+        None if mixed else _grams(usage.emissions_g for usage in complete),
         next(iter(units)) if len(units) == 1 else None,
         per_device,
-        [window for usage in complete for window in usage._windows],
     )
-    return Report(
-        runs=runs,
-        usage=total,
-        unreadable=[Unreadable(**file) for file in raw["unreadable"]],
-        _text=raw["text"],
-    )
+    return Report(runs, total, [Unreadable(**file) for file in raw["unreadable"]], raw["text"])
 
 
 def _run(item: dict) -> Run:
-    readings = _Readings(item["file"])
     started, last = _time(item["started"]), _time(item["last"])
-    intensities, devices = {}, {}
+    intensities, devices, units = {}, {}, {}
     for source in item["sources"]:
         if source["role"] == "intensity":
-            intensities[source["id"]] = Intensity(
-                source["id"], source["name"], Fidelity(source["fidelity"]), Unit(source["unit"] + "/kWh"))
+            intensities[source["id"]] = Intensity(source["id"], source["name"], Fidelity(source["fidelity"]))
+            units[source["id"]] = source["unit"] + "/kWh"
     for source in item["sources"]:
         if source["role"] == "power":
             devices[source["id"]] = Device(
                 source["id"], source["name"], Domain(source["domain"]), Fidelity(source["fidelity"]),
-                Unit(source["unit"]), intensities.get(item["pairs"].get(source["id"])))
-    unit = next(
-        (EmissionsUnit(i.unit.value.removesuffix("/kWh")) for i in intensities.values()), None)
+                intensities.get(item["pairs"].get(source["id"])))
+            units[source["id"]] = source["unit"]
+    unit = next((EmissionsUnit(units[i].removesuffix("/kWh")) for i in intensities), None)
 
-    def per_device(per_source: dict) -> Dict[Device, Tuple[float, Optional[float]]]:
+    def per_device(per_source: dict, duration: float) -> Dict[Device, DeviceUsage]:
         return {
-            devices[id]: (used["energy_kwh"], used["emissions_g"])
+            devices[id]: DeviceUsage(used["energy_kwh"], used["emissions_g"], duration)
             for id, used in per_source.items()
             if id in devices
         }
 
-    def window(start: datetime, end: datetime, used: dict) -> _Window:
-        sources = frozenset([*used, *(d.intensity for d in used if d.intensity is not None)])
-        return _Window(readings, start, end, sources)
-
     spans: Dict[int, Span] = {}
     for raw in item["spans"]:
-        start = _time(raw["started"])
-        end = _time(raw["stopped"]) if raw["stopped"] is not None else start + timedelta(seconds=raw["duration_s"])
-        used = per_device(raw["per_source"])
-        usage = Usage._make(raw["duration_s"], raw["energy_kwh"], raw["emissions_g"], unit, used,
-                            [window(start, end, used)])
-        spans[raw["id"]] = Span(raw["id"], raw["name"], [], start, usage)
+        usage = _usage(raw["duration_s"], raw["energy_kwh"], raw["emissions_g"], unit,
+                       per_device(raw["per_source"], raw["duration_s"]))
+        spans[raw["id"]] = Span(raw["id"], raw["name"], [], _time(raw["started"]), usage)
     for raw in item["spans"]:
         span = spans[raw["id"]]
         parent = spans.get(raw["parent"]) if raw["parent"] is not None else None
@@ -598,21 +512,21 @@ def _run(item: dict) -> Run:
     ordered = sorted(spans.values(), key=lambda span: (span.started, span.id))
 
     if item["complete"]:
-        used = per_device(item["per_source"])
-        usage = Usage._make(item["duration_s"], item["energy_kwh"], item["emissions_g"], unit, used,
-                            [window(*_WHOLE, used)])
+        means = {intensities[id]: mean for id, mean in item["intensity_means"].items() if id in intensities}
+        usage = _usage(item["duration_s"], item["energy_kwh"], item["emissions_g"], unit,
+                       per_device(item["per_source"], item["duration_s"]), means)
     else:
+        duration = (last - started).total_seconds()
         roots = [span for span in ordered if span.parent is None]
-        used: Dict[Device, Tuple[float, Optional[float]]] = {}
+        summed: Dict[Device, list] = {}
         for span in roots:
-            for device, (kwh, grams) in span.usage._per_device.items():
-                known_kwh, known_grams = used.get(device, (0.0, None))
-                used[device] = (known_kwh + kwh, _grams([known_grams, grams]))
-        usage = Usage._make((last - started).total_seconds(), sum(s.usage.energy_kwh for s in roots),
-                            _grams(s.usage.emissions_g for s in roots), unit, used,
-                            [window(*_WHOLE, used)])
+            for device, used in span.usage.per_device.items():
+                kwh, grams = summed.get(device, (0.0, None))
+                summed[device] = (kwh + used.energy_kwh, _grams([grams, used.emissions_g]))
+        usage = _usage(duration, sum(s.usage.energy_kwh for s in roots), _grams(s.usage.emissions_g for s in roots),
+                       unit, {d: DeviceUsage(kwh, grams, duration) for d, (kwh, grams) in summed.items()})
 
-    return Run(
+    run = Run(
         file=item["file"],
         name=item["name"],
         project=item["project"],
@@ -623,10 +537,34 @@ def _run(item: dict) -> Run:
         usage=usage,
         spans=ordered,
     )
+    object.__setattr__(run, "_devices", list(devices.values()))
+    object.__setattr__(run, "_intensities", list(intensities.values()))
+    object.__setattr__(run, "_units", units)
+    return run
 
 
-_WHOLE = (datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc))
-"""A run's window: every reading in its file, whenever it was taken."""
+def _usage(duration_s, energy_kwh, emissions_g, unit, per_device, means=None) -> Usage:
+    """A usage; without ``means``, each intensity's mean worked out from its devices."""
+    if means is None:
+        means = {}
+        for device, used in per_device.items():
+            if device.intensity is not None:
+                kwh, grams = means.get(device.intensity, (0.0, None))
+                means[device.intensity] = (kwh + used.energy_kwh, _grams([grams, used.emissions_g]))
+        means = {i: (grams / kwh if grams is not None and kwh > 0 else None) for i, (kwh, grams) in means.items()}
+    return Usage(duration_s, energy_kwh, emissions_g, unit if emissions_g is not None else None, per_device, means)
+
+
+def _matches(source, part) -> bool:
+    if part is None:
+        return True
+    if isinstance(part, Domain):
+        return isinstance(source, Device) and source.domain is part
+    return source == part
+
+
+def _watts(kwh: float, seconds: float) -> float:
+    return kwh * 3.6e6 / seconds if seconds > 0 else 0.0
 
 
 def _time(seconds: float) -> datetime:

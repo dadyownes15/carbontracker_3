@@ -1082,8 +1082,8 @@ def test_report_sums_the_session_lines(tmp_path):
     assert found.usage.emissions_g == pytest.approx(sum(s["emissions_g"] for s in sessions))
     assert found.usage.emissions_unit is EmissionsUnit.CO2EQ
     assert [run.usage.emissions_unit for run in found.runs] == [EmissionsUnit.CO2EQ] * 2
-    assert [len(run.epochs) for run in found.runs] == [2, 2]
-    assert found.runs[0].epochs[0].usage.emissions_unit is EmissionsUnit.CO2EQ
+    assert [len(run.epochs()) for run in found.runs] == [2, 2]
+    assert found.runs[0].epochs()[0].usage.emissions_unit is EmissionsUnit.CO2EQ
     assert len(found.select(complete=False)) == 0 and found.unreadable == []
     assert "Total (2 runs)" in str(found)
     assert found.csv().startswith("file,started,")
