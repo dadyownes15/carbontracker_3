@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::application::subscribers::Subscribers;
 use crate::config::Announcements;
@@ -251,13 +252,10 @@ impl Tracker {
     /// still needs are dropped.
     pub(crate) fn apply(&mut self, response: ReadoutResponse) {
         let readout = response.id;
-        let current = response.current_over();
+        let read = response.read;
         let mut outcomes: HashMap<_, _> = response.into_outcomes().collect();
 
-        self.store(&mut outcomes);
-        if let Some(current) = current {
-            self.mark_current(&outcomes, current);
-        }
+        self.store(&mut outcomes, read);
         if self.should_announce(self.announce.readouts) {
             let outcomes = Arc::new(outcomes);
             self.subscribers
@@ -309,7 +307,9 @@ impl Tracker {
     /// only announced.
     /// Store each source's samples. Samples that break their kind's rule are
     /// not stored, and their source is announced as having failed with them.
-    fn store(&mut self, outcomes: &mut HashMap<SourceId, Observation>) {
+    /// A source the read answered with samples or nothing new had its value
+    /// current when the read landed.
+    fn store(&mut self, outcomes: &mut HashMap<SourceId, Observation>, read: Option<(Timestamp, Duration)>) {
         for (&source, outcome) in outcomes.iter_mut() {
             if let Observation::Samples(samples) = outcome
                 && let Err(SampleStoreError::Invalid(why)) =
@@ -318,16 +318,8 @@ impl Tracker {
                 *outcome =
                     Observation::Failed(Failure::Provider(ProviderError::Invalid(why.to_owned())));
             }
-        }
-    }
-
-    /// Record that each source the read answered with samples, or with
-    /// nothing new, held a current value over `current`. One whose samples
-    /// were refused did not.
-    fn mark_current(&mut self, outcomes: &HashMap<SourceId, Observation>, current: Current) {
-        for (&source, outcome) in outcomes {
-            if matches!(outcome, Observation::Samples(_) | Observation::Unchanged) {
-                self.sample_store.mark_current(source, current);
+            if let (Some((at, cooldown)), Observation::Samples(_) | Observation::Unchanged) = (read, &outcome) {
+                self.sample_store.read(source, at, cooldown);
             }
         }
     }

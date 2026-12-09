@@ -21,7 +21,7 @@ pub use protocol::{Reply, TrackerError, TrackerEvent, TrackerQuery};
 pub use reading::{ActionWhenUnready, Cooldown, Failure, Skip, UnreadyActions};
 #[cfg(test)]
 pub use readout::ReadoutRequest;
-pub use readout::{Current, Observation, ProviderError, ReadoutId, ReadoutResponse};
+pub use readout::{Observation, ProviderError, ReadoutId, ReadoutResponse};
 pub use report::{ReportWarning, SessionReport, SpanReport};
 #[cfg(test)]
 pub use sample_store::TimeInterval;

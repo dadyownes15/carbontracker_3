@@ -1,10 +1,10 @@
 //! [SampleStore]: stores every sample each source has reported, read as functions of
 //! time with exact `∫f dt` and `∫f·g dt` over any interval.
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::SourceDescription;
 use crate::domain::units::{Grams, Joules};
-use crate::domain::readout::Current;
 use crate::domain::{SourceId, SourceKind, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,7 +82,7 @@ impl SampleStore {
                 kind,
                 sample_kind,
                 points: Vec::with_capacity(series_capacity),
-                current: Vec::new(),
+                reads: Vec::new(),
             };
             if map.insert(key, entry).is_some() {
                 return Err(SampleStoreError::DuplicateSourceKey(key));
@@ -172,36 +172,23 @@ impl SampleStore {
         Ok(())
     }
 
-    /// Record that a read found `source`'s held value current over `current`.
-    /// Ignored for any series that does not hold its values: only a held
-    /// sample is stamped when its value began, not when it was read.
-    ///
-    /// Reads land in order, so one that starts while the last is still
-    /// current extends it rather than adding another.
-    pub fn mark_current(&mut self, source: SourceId, current: Current) {
-        let Some(series) = self.series.get_mut(&source).filter(|series| series.sample_kind == SampleKind::Held) else {
-            return;
-        };
-        match series.current.last_mut() {
-            Some(last) if last.until.is_none_or(|until| current.from <= until) => {
-                last.from = last.from.min(current.from);
-                last.until = last.until.zip(current.until).map(|(a, b)| a.max(b));
-            }
-            _ => series.current.push(current),
+    /// Record that a read landing `at` found `source`'s held value current; it
+    /// stays so for `cooldown`, as no read can say anything new before then.
+    /// Ignored for a series that does not hold: only a held sample is stamped
+    /// when its value began rather than when it was read.
+    pub fn read(&mut self, source: SourceId, at: Timestamp, cooldown: Duration) {
+        if let Some(series) = self.series.get_mut(&source)
+            && series.sample_kind == SampleKind::Held
+        {
+            series.reads.push((at, cooldown));
         }
     }
 
-    /// How many stretches of reads found `source`'s held value current at some
-    /// time in `interval`.
-    pub fn current_within(&self, source: SourceId, interval: &TimeInterval) -> usize {
+    /// How many reads found `source`'s held value current in `interval`:
+    /// landing inside it, or at most one cooldown before it.
+    pub fn reads_within(&self, source: SourceId, interval: &TimeInterval) -> usize {
         self.series.get(&source).map_or(0, |series| {
-            series
-                .current
-                .iter()
-                .filter(|current| {
-                    current.from < *interval.end() && current.until.is_none_or(|until| until > *interval.start())
-                })
-                .count()
+            series.reads.iter().filter(|&&(at, cooldown)| at < *interval.end() && covers(at, cooldown, interval.start())).count()
         })
     }
 
@@ -220,10 +207,10 @@ impl SampleStore {
     pub fn delete_before_each(&mut self, cutoffs: &HashMap<SourceId, Timestamp>) {
         for (source, series) in &mut self.series {
             match cutoffs.get(source) {
-                Some(cutoff) => series.current.retain(|current| current.until.is_none_or(|until| until > *cutoff)),
+                Some(cutoff) => series.reads.retain(|&(at, cooldown)| covers(at, cooldown, cutoff)),
                 None => {
-                    let keep_from = series.current.len().saturating_sub(1);
-                    series.current.drain(..keep_from);
+                    let keep_from = series.reads.len().saturating_sub(1);
+                    series.reads.drain(..keep_from);
                 }
             }
             let beyond = edge_samples(series.sample_kind);
@@ -264,6 +251,11 @@ impl SampleStore {
     }
 }
 
+/// Whether a read landing `at`, current for `cooldown`, is current after `time`.
+fn covers(at: Timestamp, cooldown: Duration, time: &Timestamp) -> bool {
+    chrono::TimeDelta::from_std(cooldown).map_or(true, |cooldown| at + cooldown > *time)
+}
+
 /// How many samples beyond an interval its edges are read from: the one
 /// either side, or for a counter the gap either side, so a counter holds its
 /// edge rate past its ends as other series hold their edge values.
@@ -287,8 +279,9 @@ struct Series {
     kind: SourceKind,
     sample_kind: SampleKind,
     points: Vec<Sample>,
-    /// For a held series, when reads found its latest value current.
-    current: Vec<Current>,
+    /// For a held series, when each read that found its value current landed,
+    /// and the provider's cooldown.
+    reads: Vec<(Timestamp, Duration)>,
 }
 
 impl Series {

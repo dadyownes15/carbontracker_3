@@ -79,11 +79,6 @@ impl Asks {
         }
     }
 
-    /// When the read for `request` started, if it is the latest.
-    pub(crate) fn started_at(&self, request: RequestId) -> Option<Timestamp> {
-        self.latest_read.filter(|&(read, _)| read == request).map(|(_, at)| at)
-    }
-
     /// A read for `request` started at `at`.
     pub(crate) fn started(&mut self, request: RequestId, at: Timestamp) {
         self.latest_read = Some((request, at));
