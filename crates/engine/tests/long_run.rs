@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
+use carbontracker::IntensityUnit;
 
 use carbontracker::{
     Fidelity, GridLocation, PowerDomain, PowerScope, Provider, ProviderError, ProviderId, ProviderResponse, Sample,
@@ -123,7 +124,7 @@ fn workstation(delivered: &Arc<AtomicUsize>) -> Sources {
     sources.add_provider(ProviderId(1), sampler, [(cpu, power("cpu", PowerDomain::Cpu, SampleKind::Instant))]).unwrap();
     let sampler = Sampler::new(gpu, SampleKind::Total, 300.0, delivered.clone());
     sources.add_provider(ProviderId(2), sampler, [(gpu, power("gpu0", PowerDomain::Gpu, SampleKind::Total))]).unwrap();
-    let intensity = SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated };
+    let intensity = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq };
     sources.add_provider(ProviderId(3), Grid { source: grid, reads: 0 }, [(grid, intensity)]).unwrap();
     sources
 }

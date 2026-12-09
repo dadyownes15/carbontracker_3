@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::SourceDescription;
-use crate::domain::units::{GramsCo2e, Joules};
+use crate::domain::units::{Grams, Joules};
 use crate::domain::{SourceId, SourceKind, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,12 +115,12 @@ impl SampleStore {
         power: SourceId,
         intensity: SourceId,
         interval: &TimeInterval,
-    ) -> Option<GramsCo2e> {
+    ) -> Option<Grams> {
         let grid = self.signal(intensity, interval, is_intensity)?;
         let integral = self
             .signal(power, interval, is_power)?
             .integral_of_product(&grid, interval)?;
-        GramsCo2e::from_power_intensity_integral(integral).ok()
+        Grams::from_power_intensity_integral(integral).ok()
     }
 
     /// The time-weighted mean of intensity series `intensity` over `interval`.
@@ -130,11 +130,11 @@ impl SampleStore {
         &self,
         intensity: SourceId,
         interval: &TimeInterval,
-    ) -> Option<crate::domain::units::GramsCo2ePerKwh> {
+    ) -> Option<crate::domain::units::GramsPerKwh> {
         let integral = self
             .signal(intensity, interval, is_intensity)?
             .integral(interval)?;
-        crate::domain::units::GramsCo2ePerKwh::new(integral / interval.duration().as_secs_f64())
+        crate::domain::units::GramsPerKwh::new(integral / interval.duration().as_secs_f64())
             .ok()
     }
 
@@ -500,6 +500,7 @@ pub enum TimeIntervalError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IntensityUnit;
     use crate::domain::{
         Fidelity, GridLocation, PowerDomain, PowerScope, ProviderId, SourceCatalog,
     };
@@ -762,8 +763,9 @@ mod tests {
         descriptions.insert(
             grid(),
             SourceDescription::Intensity {
-                location: GridLocation::Global,
+                location: Some(GridLocation::Global),
                 fidelity: Fidelity::Stated,
+                unit: IntensityUnit::GramsCo2eq,
             },
         );
         let mut sample_store = SampleStore::new_from_source(&descriptions, 4).unwrap();

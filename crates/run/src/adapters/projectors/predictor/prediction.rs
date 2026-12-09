@@ -6,7 +6,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use carbontracker::{GramsCo2e, GramsCo2ePerKwh, Joules, Sample, Timestamp, Usage};
+use carbontracker::{Grams, GramsPerKwh, Joules, Sample, Timestamp, Usage};
 
 /// The shortest stretch the forecast is averaged over.
 const MIN_WINDOW: Duration = Duration::from_secs(60);
@@ -18,13 +18,13 @@ pub struct Prediction {
     /// Energy the whole run is expected to use, measured part included.
     pub energy: Joules,
     /// That energy at the mean intensity over the remaining time.
-    pub emissions: GramsCo2e,
+    pub emissions: Grams,
     /// How long the whole run is expected to take.
     pub duration: Duration,
     /// `duration` less what the measured spans took.
     pub remaining: Duration,
     /// Mean intensity over the remaining time.
-    pub intensity: GramsCo2ePerKwh,
+    pub intensity: GramsPerKwh,
     /// How many measured spans were averaged over.
     pub measured: usize,
     /// The multiplier, e.g. the number of epochs.
@@ -127,7 +127,7 @@ pub fn predict(
             measured_intensity(measured)
         }
     };
-    let intensity = GramsCo2ePerKwh::new(intensity).unwrap_or(GramsCo2ePerKwh::ZERO);
+    let intensity = GramsPerKwh::new(intensity).unwrap_or(GramsPerKwh::ZERO);
 
     Prediction {
         energy,
@@ -213,7 +213,7 @@ mod tests {
             count: 1,
             usage: Usage {
                 energy: Joules::new(kwh * 3_600_000.0).unwrap(),
-                emissions: Some(GramsCo2e::new(grams).unwrap()),
+                emissions: Some(Grams::new(grams).unwrap()),
             },
             duration: Duration::from_secs(secs),
         }

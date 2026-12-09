@@ -12,10 +12,12 @@ use crate::application::forecaster::Fetch;
 use crate::domain::location::{CountryCode, Location};
 use crate::ports::{Outcome, Probed};
 use carbontracker::{Cooldown, Provider, ProviderError, ProviderId, ProviderResponse, Reading, Sample, SourceId};
-use carbontracker::{Fidelity, GridLocation, SourceDescription, Timestamp};
+use carbontracker::{Fidelity, GridLocation, IntensityUnit, SourceDescription, Timestamp};
 
 /// The candidate's name. Energinet publishes direct CO2 from production.
 pub(crate) const ENERGINET: &str = "energinet";
+/// Energinet's figures count CO2 alone.
+pub(crate) const UNIT: IntensityUnit = IntensityUnit::GramsCo2;
 pub(crate) const ENERGINET_URL: &str = "https://api.energidataservice.dk";
 /// A new figure is published every five minutes.
 const ENERGINET_COOLDOWN: Duration = Duration::from_secs(60);
@@ -207,7 +209,11 @@ pub(crate) async fn probe_energinet(
     let source = SourceId::new(id, 0);
     let provider = Energinet { base_url: base_url.to_owned(), area, source, primed: Some(current), last: None };
     let description =
-        SourceDescription::Intensity { location: GridLocation::Zone { zone_id: area.zone() }, fidelity: Fidelity::Measured };
+        SourceDescription::Intensity {
+        location: Some(GridLocation::Zone { zone_id: area.zone() }),
+        fidelity: Fidelity::Measured,
+        unit: UNIT,
+    };
     Ok((Outcome::single(source, description, provider), g_per_kwh))
 }
 

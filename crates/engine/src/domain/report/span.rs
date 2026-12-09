@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{ReportWarning, sum};
 use crate::domain::accounting::Usage;
 use crate::domain::session::Session;
-use crate::domain::source::{self, SourceDescription, SourceSelection, independent_sources};
+use crate::domain::source::{SourceDescription, SourceSelection, independent_sources};
 use crate::domain::timeline::Span;
 use crate::domain::{Fidelity, SourceId, SpanId, Timestamp, TrackerError};
 
@@ -73,13 +73,14 @@ impl Session {
         let samples: HashMap<SourceId, usize> = sources.keys().map(|id| (*id, count(id))).collect();
         let intensity_samples: HashMap<SourceId, usize> = intensities.keys().map(|id| (*id, count(id))).collect();
 
-        let estimated = source::labels(
-            counted
-                .iter()
-                .filter_map(|id| sources.get_key_value(id))
-                .chain(intensities.iter())
-                .filter(|(_, description)| description.fidelity().needs_caveat()),
-        );
+        let mut estimated: Vec<SourceId> = counted
+            .iter()
+            .filter_map(|id| sources.get_key_value(id))
+            .chain(intensities.iter())
+            .filter(|(_, description)| description.fidelity().needs_caveat())
+            .map(|(id, _)| *id)
+            .collect();
+        estimated.sort();
         let coverage = Coverage {
             sources: &sources,
             per_source: &per_source,
@@ -114,12 +115,14 @@ struct Coverage<'a> {
     intensity_samples: &'a HashMap<SourceId, usize>,
 }
 
-/// The labels of the sources in `descriptions` that `keep` keeps.
-fn labels(descriptions: &HashMap<SourceId, SourceDescription>, keep: impl Fn(&SourceId) -> bool) -> Vec<String> {
-    source::labels(descriptions.iter().filter(|(id, _)| keep(id)))
+/// The sources in `descriptions` that `keep` keeps, in id order.
+fn kept(descriptions: &HashMap<SourceId, SourceDescription>, keep: impl Fn(&SourceId) -> bool) -> Vec<SourceId> {
+    let mut kept: Vec<SourceId> = descriptions.keys().copied().filter(|id| keep(id)).collect();
+    kept.sort();
+    kept
 }
 
-fn span_warnings(selection: &SourceSelection, coverage: &Coverage, estimated: Vec<String>) -> Vec<ReportWarning> {
+fn span_warnings(selection: &SourceSelection, coverage: &Coverage, estimated: Vec<SourceId>) -> Vec<ReportWarning> {
     let mut warnings = Vec::new();
     if coverage.sources.is_empty() && !matches!(selection, SourceSelection::All) {
         warnings.push(ReportWarning::NoSelectedSources);
@@ -127,19 +130,19 @@ fn span_warnings(selection: &SourceSelection, coverage: &Coverage, estimated: Ve
     let count = |id: &SourceId| coverage.samples.get(id).copied().unwrap_or(0);
     // A fixed figure holds one level by nature: only a measured source can be thin.
     let measured = |id: &SourceId| coverage.sources[id].fidelity() == Fidelity::Measured;
-    let thin = labels(coverage.sources, |id| measured(id) && count(id) < 2);
+    let thin = kept(coverage.sources, |id| measured(id) && count(id) < 2);
     if !thin.is_empty() {
         let samples = coverage.sources.keys().filter(|id| measured(id)).map(count).min().unwrap_or(0);
         warnings.push(ReportWarning::ThinCoverage { samples, sources: thin });
     }
-    let absent = labels(coverage.sources, |id| {
+    let absent = kept(coverage.sources, |id| {
         coverage.per_source.get(id).is_some_and(|usage| usage.energy.get() > 0.0 && usage.emissions.is_none())
     });
     if !absent.is_empty() {
         warnings.push(ReportWarning::NoIntensity { sources: absent });
     }
     // Likewise, only a measured intensity can be held.
-    let held = labels(coverage.intensities, |id| {
+    let held = kept(coverage.intensities, |id| {
         coverage.intensities[id].fidelity() == Fidelity::Measured
             && coverage.intensity_samples.get(id).copied().unwrap_or(0) == 0
     });
@@ -155,8 +158,9 @@ fn span_warnings(selection: &SourceSelection, coverage: &Coverage, estimated: Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IntensityUnit;
     use crate::domain::{
-        Fidelity, GramsCo2e, Joules, PowerDomain, PowerScope, PowerUsageEffectiveness, ProviderId,
+        Fidelity, Grams, Joules, PowerDomain, PowerScope, PowerUsageEffectiveness, ProviderId,
         ReadoutId, Sample, SampleKind, SampleStore, SourceCatalog,
     };
 
@@ -249,10 +253,6 @@ mod tests {
         ));
     }
 
-    fn label(source: SourceId) -> String {
-        catalog_with_grids().descriptions[&source].to_string()
-    }
-
     fn dk1() -> SourceId {
         SourceId::new(ProviderId(2), 0)
     }
@@ -267,7 +267,7 @@ mod tests {
         for id in [dk1(), se3()] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: Fidelity::Measured },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Measured, unit: IntensityUnit::GramsCo2eq },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1()), (gpu(), se3())]);
@@ -275,7 +275,7 @@ mod tests {
     }
 
     fn used(joules: f64, grams: Option<f64>) -> Usage {
-        Usage { energy: Joules::new(joules).unwrap(), emissions: grams.map(|g| GramsCo2e::new(g).unwrap()) }
+        Usage { energy: Joules::new(joules).unwrap(), emissions: grams.map(|g| Grams::new(g).unwrap()) }
     }
 
     /// The warnings for a span over CPU and GPU with these counts and usage.
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn thin_coverage_names_each_source_with_fewer_than_two_samples() {
         let warnings = warn(&[(cpu(), 4), (gpu(), 1)], &[], &[(dk1(), 3), (se3(), 3)]);
-        assert_eq!(warnings, vec![ReportWarning::ThinCoverage { samples: 1, sources: vec![label(gpu())] }]);
+        assert_eq!(warnings, vec![ReportWarning::ThinCoverage { samples: 1, sources: vec![gpu()] }]);
     }
 
     /// AC/PROF-47
@@ -329,7 +329,7 @@ mod tests {
     fn no_intensity_names_each_source_with_absent_emissions() {
         let per_source = [(cpu(), used(5.0, Some(1.0))), (gpu(), used(5.0, None))];
         let warnings = warn(&[(cpu(), 4), (gpu(), 4)], &per_source, &[(dk1(), 3), (se3(), 3)]);
-        assert_eq!(warnings, vec![ReportWarning::NoIntensity { sources: vec![label(gpu())] }]);
+        assert_eq!(warnings, vec![ReportWarning::NoIntensity { sources: vec![gpu()] }]);
     }
 
     /// AC/PROF-48
@@ -344,7 +344,7 @@ mod tests {
     fn held_intensity_names_each_intensity_source_with_no_sample_in_the_span() {
         let per_source = [(cpu(), used(5.0, Some(1.0))), (gpu(), used(5.0, Some(1.0)))];
         let warnings = warn(&[(cpu(), 4), (gpu(), 4)], &per_source, &[(se3(), 1)]);
-        assert_eq!(warnings, vec![ReportWarning::HeldIntensity { sources: vec![label(dk1())] }]);
+        assert_eq!(warnings, vec![ReportWarning::HeldIntensity { sources: vec![dk1()] }]);
     }
 
     /// AC/PROF-49
@@ -408,7 +408,7 @@ mod tests {
         for id in [dk1, se3] {
             catalog.descriptions.insert(
                 id,
-                SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: Fidelity::Stated },
+                SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq },
             );
         }
         catalog.pairs = HashMap::from([(cpu(), dk1), (gpu(), se3)]);
@@ -494,16 +494,15 @@ mod tests {
         let with = |cpu_fidelity, grid_fidelity| SourceCatalog {
             descriptions: HashMap::from([
                 (cpu(), power(PowerDomain::Cpu, cpu_fidelity)),
-                (dk1(), SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: grid_fidelity }),
+                (dk1(), SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: grid_fidelity, unit: IntensityUnit::GramsCo2eq }),
             ]),
             pairs: HashMap::from([(cpu(), dk1())]),
         };
-        let label = |catalog: &SourceCatalog, id| catalog.descriptions[&id].to_string();
 
         let modelled = with(Fidelity::Modelled, Fidelity::Measured);
-        assert_eq!(estimated(&ten_seconds_over(modelled.clone(), true)), Some(vec![label(&modelled, cpu())]));
+        assert_eq!(estimated(&ten_seconds_over(modelled.clone(), true)), Some(vec![cpu()]));
         let assumed = with(Fidelity::Measured, Fidelity::Assumed);
-        assert_eq!(estimated(&ten_seconds_over(assumed.clone(), true)), Some(vec![label(&assumed, dk1())]));
+        assert_eq!(estimated(&ten_seconds_over(assumed.clone(), true)), Some(vec![dk1()]));
         assert_eq!(estimated(&ten_seconds_over(with(Fidelity::Stated, Fidelity::Measured), true)), None);
     }
 }

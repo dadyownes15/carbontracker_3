@@ -5,8 +5,8 @@ the tracker, so ``dataclasses.asdict``, ``pickle`` and
 ``json.dumps(asdict(session), default=str)`` all work, and a ``Session``
 outlives the tracker that made it.
 
-Units are in the field names: energy in kWh, emissions in grams of CO2eq,
-durations in seconds. Times are timezone-aware ``datetime``s in UTC.
+Units are in the field names: energy in kWh, emissions in grams, durations
+in seconds. What the grams count is the intensity source's ``unit``. Times are timezone-aware ``datetime``s in UTC.
 """
 
 from __future__ import annotations
@@ -35,6 +35,10 @@ class Source:
     """For people: ``"Apple M2 (gpu)"``, ``"grid DK-DK2"``."""
     fidelity: str
     """``"measured"``, ``"stated"``, ``"modelled"`` or ``"assumed"``."""
+    unit: str
+    """What its samples are in: ``"W"`` or ``"J"`` for power; for intensity,
+    what its grams count: ``"gCO2/kWh"`` or ``"gCO2eq/kWh"``
+    for a stated figure that didn't say."""
     domain: Optional[str]
     """A power source's domain: ``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"`` or
     ``"system"``; ``None`` for an intensity source."""

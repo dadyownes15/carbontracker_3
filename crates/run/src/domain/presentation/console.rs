@@ -6,10 +6,14 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use carbontracker::{CatalogReport, Fidelity, GridLocation, PowerDomain, SessionReport, SourceDescription, SourceId, Usage};
-use carbontracker_providers::{national_average, Location, WORLD_AVERAGE_G_CO2_PER_KWH};
+use carbontracker::{
+    CatalogReport, Fidelity, GridLocation, IntensityUnit, PowerDomain, SessionReport, SourceDescription, SourceId,
+    Usage,
+};
+use carbontracker_providers::{national_average, Location, WORLD_AVERAGE_G_PER_KWH};
 
-use super::{caveat, clock, equivalents, grid, significant};
+use super::{caveat, clock, equivalents, grid, intensity_grid, significant};
+use super::unit::{emissions_label, has_equivalents, intensity_symbol, per_kwh, unit_of};
 use crate::domain::item::{ForecastSource, Outcome};
 
 /// How a value is obtained, best first.
@@ -97,11 +101,11 @@ pub fn source_lines(
         });
     }
     for (id, source) in &sources {
-        if let SourceDescription::Intensity { location, fidelity } = source {
+        if let SourceDescription::Intensity { location, fidelity, unit } = source {
             lines.push(SourceLine {
                 kind: "intensity",
                 how: Some(How::of(*fidelity)),
-                what: intensity_what(location, *fidelity),
+                what: intensity_what(location.as_ref(), *fidelity, *unit),
                 provider: Some(served_by.get(id).copied().unwrap_or("unknown").to_owned()),
             });
         }
@@ -192,27 +196,28 @@ pub fn power_what(parts: &[PowerPart], watts: bool) -> String {
 }
 
 /// An intensity source: where it reads, the given value, or the average it
-/// falls back to with its figure.
-pub fn intensity_what(location: &GridLocation, fidelity: Fidelity) -> String {
+/// falls back to with its figure in its `unit`.
+pub fn intensity_what(location: Option<&GridLocation>, fidelity: Fidelity, unit: IntensityUnit) -> String {
+    let symbol = per_kwh(unit);
     match (fidelity, location) {
         (Fidelity::Stated, _) => "the given value".to_owned(),
-        (Fidelity::Measured, _) => grid(location),
-        (_, GridLocation::Global) => format!("world average, {WORLD_AVERAGE_G_CO2_PER_KWH} gCO2eq/kWh"),
-        (_, GridLocation::Country { country_code }) => {
+        (Fidelity::Measured, _) => intensity_grid(location),
+        (_, Some(GridLocation::Global) | None) => format!("world average, {WORLD_AVERAGE_G_PER_KWH} {symbol}"),
+        (_, Some(GridLocation::Country { country_code })) => {
             let country = country_code.to_uppercase();
             match national_average(&country) {
-                Some(figure) => format!("national average for {country}, {figure:.0} gCO2eq/kWh"),
+                Some(figure) => format!("national average for {country}, {figure:.0} {symbol}"),
                 None => format!("national average for {country}"),
             }
         }
-        (_, location) => grid(location),
+        (_, Some(location)) => grid(location),
     }
 }
 
 /// The forecast: published, or projecting the current or given value.
 pub fn forecast_what(forecast: &ForecastSource) -> String {
     match forecast.fidelity {
-        Fidelity::Measured => grid(&forecast.location),
+        Fidelity::Measured => intensity_grid(forecast.location.as_ref()),
         Fidelity::Stated => "projects the given value".to_owned(),
         Fidelity::Modelled | Fidelity::Assumed => "projects the current intensity".to_owned(),
     }
@@ -222,7 +227,7 @@ pub fn forecast_what(forecast: &ForecastSource) -> String {
 pub fn part(description: &SourceDescription) -> String {
     match description {
         SourceDescription::Power { domain: power, .. } => super::domain(*power),
-        SourceDescription::Intensity { location, .. } => grid(location),
+        SourceDescription::Intensity { location, .. } => intensity_grid(location.as_ref()),
     }
 }
 
@@ -292,12 +297,13 @@ impl Summary {
     }
 }
 
-/// The summary layout's rows: time, energy, intensity, CO2eq, what it
-/// equals, and the log folder.
+/// The summary layout's rows: time, energy, intensity, emissions labelled by
+/// what their `unit` counts, what they equal, and the log folder.
 pub fn summary_rows(
     title: &str,
     duration: Duration,
     usage: Usage,
+    unit: Option<IntensityUnit>,
     intensity: Option<String>,
     logs: Option<&str>,
     with_equivalents: bool,
@@ -309,9 +315,10 @@ pub fn summary_rows(
     if let Some(intensity) = intensity {
         rows.push(Row::Field { label: "Intensity", figure: intensity, note: Some("(average)") });
     }
-    rows.push(field("CO2eq", grams.map_or_else(|| UNKNOWN.to_owned(), |grams| format!("{} g", significant(grams)))));
+    let figure = grams.map_or_else(|| UNKNOWN.to_owned(), |grams| format!("{} g", significant(grams)));
+    rows.push(field(emissions_label(unit), figure));
     let equivalents = match grams {
-        Some(grams) if with_equivalents => equivalents(grams),
+        Some(grams) if with_equivalents && has_equivalents(unit) => equivalents(grams),
         _ => Vec::new(),
     };
     if !equivalents.is_empty() {
@@ -353,21 +360,23 @@ pub fn consumption(
     title: &str,
     duration: Duration,
     usage: Usage,
+    unit: Option<IntensityUnit>,
     layout: Layout<'_>,
     with_equivalents: bool,
 ) -> String {
     let kwh = usage.energy.to_kilowatt_hours().get();
     let grams = usage.emissions.map(|grams| grams.get());
     let equivalents = match grams {
-        Some(grams) if with_equivalents => equivalents(grams),
+        Some(grams) if with_equivalents && has_equivalents(unit) => equivalents(grams),
         _ => Vec::new(),
     };
     let mut block = String::from(title);
     match layout {
         Layout::Legacy { decimals } => {
             block.push_str(&format!(
-                "\n\tTime:\t{}\n\tEnergy:\t{kwh:.decimals$} kWh\n\tCO2eq:\t{}",
+                "\n\tTime:\t{}\n\tEnergy:\t{kwh:.decimals$} kWh\n\t{}:\t{}",
                 clock(duration),
+                emissions_label(unit),
                 grams.map_or_else(|| UNKNOWN.to_owned(), |grams| format!("{grams:.decimals$} g"))
             ));
             if !equivalents.is_empty() {
@@ -378,7 +387,7 @@ pub fn consumption(
             }
         }
         Layout::Summary { intensity, logs } => {
-            return summary_rows(title, duration, usage, intensity, logs, with_equivalents).plain();
+            return summary_rows(title, duration, usage, unit, intensity, logs, with_equivalents).plain();
         }
     }
     block
@@ -387,13 +396,15 @@ pub fn consumption(
 /// The CLI's session summary, titled `<title> summary:`.
 pub fn summary(title: &str, report: &SessionReport, logs: Option<&str>, with_equivalents: bool) -> Summary {
     let title = format!("{title} summary:");
-    summary_rows(&title, report.duration, report.total, intensity(report), logs, with_equivalents)
+    let unit = unit_of(&report.intensities);
+    summary_rows(&title, report.duration, report.total, unit, intensity(report), logs, with_equivalents)
 }
 
-/// The session's mean intensity, e.g. `49.0 gCO2eq/kWh`; the setup lines
-/// already named the grid. `None` without one.
+/// The session's mean intensity in its unit, e.g. `49.0 gCO2eq/kWh`; the
+/// setup lines already named the grid. `None` without one.
 pub fn intensity(report: &SessionReport) -> Option<String> {
-    mean(report).map(|mean| format!("{} gCO2eq/kWh", significant(mean)))
+    let symbol = intensity_symbol(unit_of(&report.intensities));
+    mean(report).map(|mean| format!("{} {symbol}", significant(mean)))
 }
 
 /// The grid line printed after the consumption block in Python, e.g.
@@ -403,7 +414,8 @@ pub fn grid_line(report: &SessionReport) -> Option<String> {
     if grids.is_empty() {
         return None;
     }
-    let mean = mean(report).map(|mean| format!("{} gCO2eq/kWh avg", significant(mean)));
+    let symbol = intensity_symbol(unit_of(&report.intensities));
+    let mean = mean(report).map(|mean| format!("{} {symbol} avg", significant(mean)));
     Some(match (grids.len(), mean) {
         (1, Some(mean)) => {
             let (location, fidelity) = grids.remove(0);
@@ -427,7 +439,9 @@ fn grid_list(report: &SessionReport) -> Vec<(String, String)> {
     intensities
         .into_iter()
         .filter_map(|(_, description)| match description {
-            SourceDescription::Intensity { location, fidelity } => Some((grid(location), fidelity.to_string())),
+            SourceDescription::Intensity { location, fidelity, .. } => {
+                Some((intensity_grid(location.as_ref()), fidelity.to_string()))
+            }
             SourceDescription::Power { .. } => None,
         })
         .collect()
@@ -567,7 +581,7 @@ mod tests {
     use std::collections::HashMap;
 
     use carbontracker::{
-        Fidelity, GramsCo2e, GridLocation, SampleKind, Joules, PowerDomain, PowerScope,
+        Fidelity, Grams, GridLocation, SampleKind, Joules, PowerDomain, PowerScope,
         ProviderId, SourceId,
     };
 
@@ -576,7 +590,7 @@ mod tests {
     fn usage(kwh: f64, grams: f64) -> Usage {
         Usage {
             energy: Joules::new(kwh * 3_600_000.0).unwrap(),
-            emissions: Some(GramsCo2e::new(grams).unwrap()),
+            emissions: Some(Grams::new(grams).unwrap()),
         }
     }
 
@@ -592,10 +606,11 @@ mod tests {
 
     fn dk2() -> SourceDescription {
         SourceDescription::Intensity {
-            location: GridLocation::Zone {
+            location: Some(GridLocation::Zone {
                 zone_id: "DK-DK2".to_owned(),
-            },
+            }),
             fidelity: Fidelity::Measured,
+            unit: IntensityUnit::GramsCo2eq,
         }
     }
 
@@ -633,9 +648,9 @@ mod tests {
         let id = |slot| SourceId::new(ProviderId(1), slot);
         let served_by = HashMap::from([(id(0), "ioreport"), (id(1), "ioreport"), (id(2), "nvml"), (id(3), "electricity-maps")]);
         let forecast = ForecastSource {
-            location: GridLocation::Zone {
+            location: Some(GridLocation::Zone {
                 zone_id: "DK-DK2".to_owned(),
-            },
+            }),
             horizon: Duration::from_secs(24 * 3600),
             fidelity: Fidelity::Modelled,
             served_by: "projection",
@@ -663,10 +678,10 @@ mod tests {
 
     #[test]
     fn a_fallback_says_what_it_falls_back_to() {
-        let intensity = |location, fidelity| SourceDescription::Intensity { location, fidelity };
+        let intensity = |location, fidelity| SourceDescription::Intensity { location, fidelity, unit: IntensityUnit::GramsCo2eq };
         let dk = GridLocation::Country { country_code: "DK".to_owned() };
         let forecast = |fidelity, served_by| ForecastSource {
-            location: GridLocation::Global,
+            location: Some(GridLocation::Global),
             horizon: Duration::from_secs(24 * 3600),
             fidelity,
             served_by,
@@ -677,7 +692,7 @@ mod tests {
         };
         let national = carbontracker_providers::national_average("DK").unwrap();
         assert_eq!(
-            lines(intensity(dk, Fidelity::Modelled), "country-average", forecast(Fidelity::Modelled, "projection")),
+            lines(intensity(Some(dk), Fidelity::Modelled), "country-average", forecast(Fidelity::Modelled, "projection")),
             [
                 "power      fallback   cpu (generic-cpu)".to_owned(),
                 format!("intensity  fallback   national average for DK, {national:.0} gCO2eq/kWh (country-average)"),
@@ -685,11 +700,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            lines(intensity(GridLocation::Global, Fidelity::Assumed), "global-average", forecast(Fidelity::Assumed, "projection"))[1],
-            "intensity  fallback   world average, 475 gCO2eq/kWh (global-average)"
+            lines(intensity(Some(GridLocation::Global), Fidelity::Assumed), "global-average", forecast(Fidelity::Assumed, "projection"))[1],
+            "intensity  fallback   world average, 471 gCO2eq/kWh (global-average)"
         );
         assert_eq!(
-            lines(intensity(GridLocation::Global, Fidelity::Stated), "static", forecast(Fidelity::Stated, "static"))[1..],
+            lines(intensity(None, Fidelity::Stated), "static", forecast(Fidelity::Stated, "static"))[1..],
             ["intensity  stated     the given value (static)", "forecast   stated     projects the given value (static)"]
         );
     }
@@ -754,6 +769,7 @@ mod tests {
             "Actual consumption for 3 epoch(s):",
             Duration::from_secs(209),
             usage(0.0123, 1.85),
+            None,
             Layout::Legacy { decimals: 12 },
             true,
         );
@@ -774,6 +790,7 @@ mod tests {
             "Actual consumption:",
             Duration::ZERO,
             usage(1.0, 100.0),
+            None,
             Layout::Legacy { decimals: 2 },
             false,
         );
@@ -814,8 +831,9 @@ mod tests {
     #[test]
     fn a_modelled_cpu_and_a_world_average_nobody_asked_for_are_each_named() {
         let world = SourceDescription::Intensity {
-            location: GridLocation::Global,
+            location: Some(GridLocation::Global),
             fidelity: Fidelity::Assumed,
+            unit: IntensityUnit::GramsCo2eq,
         };
         let cpu = power("Intel Xeon", PowerDomain::Cpu, Fidelity::Modelled);
         let sources = catalog(vec![cpu, world.clone()]).sources;

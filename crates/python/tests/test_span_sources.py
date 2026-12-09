@@ -155,9 +155,6 @@ def test_epochs_bill_every_source_while_a_selecting_span_runs(tmp_path):
     assert billed(tmp_path) == [("epoch", "all"), ("decode", {"domains": ["gpu"]})] * 2
 
 
-NOTHING_SELECTED = "selected sources that nothing on this host resolved"
-
-
 # AC/PY-53
 # AC/PY-60
 def test_a_domain_left_out_by_components_runs_cuts_nothing_and_warns(tmp_path):
@@ -168,7 +165,7 @@ def test_a_domain_left_out_by_components_runs_cuts_nothing_and_warns(tmp_path):
     report = settled(tmp_path)["on the cpu"]
     assert report["per_source"] == {}
     assert report["energy_kwh"] == 0
-    assert any(NOTHING_SELECTED in warning for warning in report["warnings"])
+    assert {"kind": "no_selected_sources"} in report["warnings"]
 
 
 # AC/PY-53
@@ -181,7 +178,7 @@ def test_a_domain_the_host_lacks_runs_cuts_nothing_and_warns(tmp_path):
 
     report = settled(tmp_path)["on the gpu"]
     assert report["per_source"] == {}
-    assert any(NOTHING_SELECTED in warning for warning in report["warnings"])
+    assert {"kind": "no_selected_sources"} in report["warnings"]
 
 
 # AC/PY-54

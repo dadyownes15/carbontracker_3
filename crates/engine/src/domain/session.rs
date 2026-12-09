@@ -452,6 +452,7 @@ fn add(into: &mut HashMap<SourceId, Usage>, from: Option<&HashMap<SourceId, Usag
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IntensityUnit;
     use crate::domain::{
         Fidelity, PowerDomain, PowerScope, ProviderId, Sample, SampleKind, SourceDescription,
         SourceKind, TimeInterval,
@@ -765,7 +766,7 @@ mod tests {
         let mut catalog = catalog();
         catalog.descriptions.insert(
             dk1(),
-            SourceDescription::Intensity { location: crate::domain::GridLocation::Global, fidelity: Fidelity::Stated },
+            SourceDescription::Intensity { location: Some(crate::domain::GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq },
         );
         catalog.pairs = HashMap::from([(cpu(), dk1())]);
         let sample_store = sample_store(&catalog);

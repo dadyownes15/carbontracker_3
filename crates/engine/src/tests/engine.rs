@@ -22,6 +22,7 @@ use crate::domain::{
 };
 use crate::ports::outbound::{Provider, ProviderResponse};
 use crate::sources::Sources;
+use crate::IntensityUnit;
 
 const POWER: ProviderId = ProviderId(1);
 const GRID: ProviderId = ProviderId(2);
@@ -58,7 +59,7 @@ fn power() -> SourceDescription {
 }
 
 fn grid() -> SourceDescription {
-    SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated }
+    SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq }
 }
 
 /// What a test sets up: each provider's cooldown and policy, how many power
@@ -423,6 +424,29 @@ fn finished_at(driver: &mut Driver, mut report: oneshot::Receiver<Result<Session
         }
     }
     panic!("finish was never answered");
+}
+
+/// AC/ENG-26
+#[test]
+fn a_finish_while_finishing_waits_for_the_same_report() {
+    let mut driver = Driver::new(Setup::default());
+    driver.returns(POWER, 1, 1);
+    driver.returns(GRID, 1, 1);
+    driver.start(10, SourceSelection::All);
+
+    let mut first = driver.finish(100);
+    let mut second = driver.finish(101);
+    assert!(first.try_recv().is_err() && second.try_recv().is_err(), "both wait while the last cut is out");
+
+    // Every read sent since returns 5 ms later.
+    driver.run_until(10_000, 5);
+    let first = first.try_recv().expect("answered").expect("finished");
+    let second = second.try_recv().expect("answered").expect("finished too");
+    assert_eq!(first.total.energy.get(), second.total.energy.get());
+    assert_eq!(first.duration, second.duration);
+    let ended = driver.events().iter().filter(|event| matches!(event, TrackerEvent::SessionEnded { .. })).count();
+    assert_eq!(ended, 1, "one SessionEnded");
+    assert!(driver.engine.is_done());
 }
 
 /// AC/ENG-27, AC/MEAS-54

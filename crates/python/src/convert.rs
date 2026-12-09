@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use carbontracker::{ReportWarning, SessionReport, SpanReport, SourceDescription, SourceId, SourceKind, Timestamp, Usage};
+use carbontracker::{ReportWarning, SampleKind, SessionReport, SpanReport, SourceDescription, SourceId, SourceKind, Timestamp, Usage};
 use carbontracker_run::prediction::Prediction;
 use carbontracker_run::presentation;
 use pyo3::prelude::*;
@@ -30,6 +30,12 @@ pub fn source<'py>(py: Python<'py>, id: SourceId, description: &SourceDescriptio
     dict.set_item("kind", kind)?;
     dict.set_item("label", presentation::source(description))?;
     dict.set_item("fidelity", description.fidelity().to_string())?;
+    let unit = match description {
+        SourceDescription::Power { sample_kind: SampleKind::Total, .. } => "J",
+        SourceDescription::Power { .. } => "W",
+        SourceDescription::Intensity { unit, .. } => presentation::unit::per_kwh(*unit),
+    };
+    dict.set_item("unit", unit)?;
     let domain = match description {
         SourceDescription::Power { domain, .. } => Some(domain.to_string()),
         SourceDescription::Intensity { .. } => None,
@@ -63,7 +69,12 @@ pub fn session<'py>(py: Python<'py>, report: &SessionReport) -> PyResult<Bound<'
         intensities.set_item(id.to_string(), source(py, id, description)?)?;
     }
     dict.set_item("intensities", intensities)?;
-    dict.set_item("warnings", report.warnings.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let warnings: Vec<String> = report
+        .warnings
+        .iter()
+        .map(|warning| presentation::report_warning(warning, &report.sources, &report.intensities))
+        .collect();
+    dict.set_item("warnings", warnings)?;
     Ok(dict)
 }
 
@@ -102,7 +113,7 @@ pub fn span<'py>(py: Python<'py>, report: &SpanReport, paced: &[SourceId]) -> Py
             ReportWarning::NoSelectedSources => true,
             _ => false,
         })
-        .map(ToString::to_string)
+        .map(|warning| presentation::report_warning(warning, &report.sources, &report.intensities))
         .collect();
     dict.set_item("warnings", warnings)?;
     Ok(dict)

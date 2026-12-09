@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use carbontracker::{GramsCo2ePerKwh, GridLocation, PowerUsageEffectiveness, TrackerConfig, Watts};
+use carbontracker::{GramsPerKwh, GridLocation, PowerUsageEffectiveness, TrackerConfig, Watts};
 use carbontracker_providers::{
     ApiKey, Coordinates, CountryCode, GridConfig, KeyedService, Measure, Pinned, ProbeConfig,
 };
@@ -66,9 +66,9 @@ pub struct Args {
     #[arg(long, global = true, value_name = "WATTS", value_parser = watts, help_heading = "Fixed values (skip probing)")]
     gpu_power: Option<Watts>,
 
-    /// Grid intensity in gCO2/kWh; no network.
+    /// Grid intensity in gCO2eq/kWh; no network.
     #[arg(long, global = true, value_name = "G/KWH", value_parser = intensity, help_heading = "Fixed values (skip probing)")]
-    intensity: Option<GramsCo2ePerKwh>,
+    intensity: Option<GramsPerKwh>,
 
     /// all, cpu, gpu, or cpu,gpu.
     #[arg(long, global = true, value_name = "LIST", default_value = "all", value_parser = str::parse::<Measure>,
@@ -346,12 +346,12 @@ fn watts(text: &str) -> Result<Watts, String> {
     Watts::new(value).map_err(|error| error.to_string())
 }
 
-fn intensity(text: &str) -> Result<GramsCo2ePerKwh, String> {
-    let value: f64 = text.parse().map_err(|_| "expected a number of gCO2/kWh")?;
+fn intensity(text: &str) -> Result<GramsPerKwh, String> {
+    let value: f64 = text.parse().map_err(|_| "expected a number of gCO2eq/kWh")?;
     if value <= 0.0 {
         return Err("expected a number above zero".to_owned());
     }
-    GramsCo2ePerKwh::new(value).map_err(|_| "expected a number above zero".to_owned())
+    GramsPerKwh::new(value).map_err(|_| "expected a number above zero".to_owned())
 }
 
 /// The command line for the record: each `--api-keys` value, given as the

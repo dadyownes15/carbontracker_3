@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use carbontracker::{Fidelity, GramsCo2ePerKwh, GridLocation, Sample, TrackerConfig, Watts};
+use carbontracker::{Fidelity, GramsPerKwh, GridLocation, Sample, TrackerConfig, Watts};
 use carbontracker_providers::{ForecastReport, GridConfig, Pinned, ProbeConfig};
 use carbontracker_run::{
     ConsoleSink, LatestForecast, Layout, Outcome, Predictor, RunConfig, SourceSelection, Verbosity, Work, start,
@@ -85,7 +85,7 @@ fn world() -> impl Strategy<Value = World> {
 fn forecast() -> ForecastReport {
     let now = chrono::Utc::now();
     ForecastReport {
-        location: GridLocation::Global,
+        location: Some(GridLocation::Global),
         horizon: Duration::from_secs(24 * 3600),
         fidelity: Fidelity::Stated,
         curve: vec![
@@ -119,13 +119,13 @@ fn config(world: &World, out: &Shared) -> RunConfig {
             },
             pinned: Pinned {
                 power: Some(Watts::new(10.0).unwrap()),
-                intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()),
+                intensity: Some(GramsPerKwh::new(100.0).unwrap()),
                 ..Pinned::default()
             },
             ..ProbeConfig::default()
         },
         tracker,
-        frontend: "test",
+        frontend: carbontracker_run::record::Frontend::Python,
         project: None,
         name: None,
         command: Vec::new(),

@@ -19,12 +19,14 @@ use crate::application::forecaster::Fetch;
 use crate::domain::location::{Coordinates, Location};
 use crate::ports::{Outcome, Probed};
 use carbontracker::{Cooldown, Provider, ProviderError, ProviderId, ProviderResponse, Reading, Sample, SourceId};
-use carbontracker::{Fidelity, GridLocation, SourceDescription, Timestamp};
+use carbontracker::{Fidelity, GridLocation, IntensityUnit, SourceDescription, Timestamp};
 
 pub(crate) const NESO_URL: &str = "https://api.carbonintensity.org.uk";
 /// The candidate's name. NESO's factors count the CO2 emitted at generation,
 /// not lifecycle emissions.
 pub(crate) const NESO: &str = "neso";
+/// NESO's figures count CO2 alone.
+pub(crate) const UNIT: IntensityUnit = IntensityUnit::GramsCo2;
 /// NESO publishes every half-hour.
 const NESO_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 /// How long a request made from a read may wait on the service.
@@ -301,8 +303,9 @@ pub(crate) async fn probe_neso(id: ProviderId, api: Api, location: Option<&Locat
         last: None,
     };
     let description = SourceDescription::Intensity {
-        location: GridLocation::Zone { zone_id: target.zone() },
+        location: Some(GridLocation::Zone { zone_id: target.zone() }),
         fidelity: Fidelity::Measured,
+        unit: UNIT,
     };
     Ok((Outcome::single(sid, description, provider), g_per_kwh))
 }

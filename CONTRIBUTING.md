@@ -1,15 +1,18 @@
-# Testing carbontracker
+# Contributing to carbontracker
+
+## Testing
 
 ```sh
-docs/verify.sh            # everything offline and deterministic
-docs/verify.sh --live     # also the tests that need network and API keys
+make all      # everything offline and deterministic
+make live     # the tests that need network and API keys
+make help     # every target
 ```
 
-Everything below `--live` is offline: power and intensity are pinned, the
+CI runs the same targets. Everything but `make live` is offline: power and intensity are pinned, the
 config directory is a temporary one, and `CARBONTRACKER_EM_KEY` is removed, so
 no test touches the network and your own key never leaks into one.
 
-## The levels
+### The levels
 
 A test belongs at the highest level that can still fail for exactly one reason.
 
@@ -24,17 +27,17 @@ A test belongs at the highest level that can still fail for exactly one reason.
 | L7 | review | Wording and layout, by a person | `cargo review-printouts` |
 | L8 | live | That a real API still answers the shape we parse | see below |
 
-## L7 — reading the printouts
+### L7 — reading the printouts
 
 ```sh
-cargo review-printouts && open target/review/printouts.html
+make review && open target/review/printouts.html
 ```
 
 Every standard printout, in the terminal's font and colours, a tab per
 frontend and per command. **Nothing here checks the wording** — it is for a
 person to read. Look at it whenever you change what carbontracker says.
 
-## L8 — the live tests
+### L8 — the live tests
 
 Ignored by default: they need network, and the Electricity Maps tests need a
 key. Plans reach different endpoints, so they come in two sets.
@@ -55,36 +58,39 @@ Each asserts the *shape* of an answer, never a value, and makes one fetch per
 endpoint to stay inside the rate limit. **When one fails on shape, re-record
 the fixtures** the offline tests use (`crates/providers/src/application/tests/`).
 
-## Python
+### Python
 
 ```sh
-maturin develop -m crates/python/Cargo.toml && pytest crates/python/tests
+make build-dev test-python
 ```
 
 The extension must be rebuilt after any Rust change, or pytest tests the last
 build.
 
-## Blessing a record
+### Blessing a record
 
-The golden files in `crates/run/tests/fixtures/records/v<N>/` are the record
-format's contract: every release must read every one of them.
+Each record format has one golden, `crates/run/tests/fixtures/records/v<N>/golden.jsonl`:
+the format's contract, which every release must read. Blessing rewrites only the
+current format's golden.
 
 ```sh
 CARBONTRACKER_BLESS=1 cargo test -p carbontracker-run --test record
 ```
 
-When the format changes on purpose, bless the current file **and keep the old
-one under a new name**, so it is still read. Never set `CARBONTRACKER_BLESS` in
-an automated run: it turns every format test into a tautology.
+Until 3.0.0, format 1 is amended in place and its golden re-blessed. A released
+format is frozen: a change to what it writes is a new format, with its own
+module, golden and converter, and the old golden is never re-blessed. Never set
+`CARBONTRACKER_BLESS` in an automated run: it turns every format test into a
+tautology.
 
-## Ignored tests that are meant to stay ignored
+### Ignored tests that are meant to stay ignored
 
 Two properties in `crates/engine/src/domain/properties.rs` are `#[ignore]`d with
 `known:` on the attribute. They document accepted trade-offs in how empty and
 out-of-order readouts are billed. They are a record of a decision, not a broken
 test — don't delete them, and un-ignoring one is a decision, not a fix.
 
-## Saved proptest seeds
+### Saved proptest seeds
 
 `crates/engine/proptest-regressions/` holds seeds of cases that have failed
 before. Proptest writes them **automatically** on a failure and replays them
@@ -97,7 +103,7 @@ move it to an `#[ignore = "known: …"]` test and delete its seed. Leaving it in
 the regressions file keeps the suite red and teaches everyone to ignore a
 failure, which is the one habit that makes a suite worthless.
 
-## Writing a test
+### Writing a test
 
 - **Name the test as a sentence.** `the_exit_code_is_the_commands_and_the_closing_block_follows`.
 - **Never write an oracle that reimplements the code.** Expected values are

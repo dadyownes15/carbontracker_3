@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::sample_store::{SampleStore, TimeInterval};
 use super::timeline::Segment;
-use super::units::{GramsCo2e, Joules};
+use super::units::{Grams, Joules};
 use super::{SourceCatalog, SourceId, SpanId};
 
 /// Energy and the emissions it caused, for one source or summed over several.
@@ -15,12 +15,12 @@ use super::{SourceCatalog, SourceId, SpanId};
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Usage {
     pub energy: Joules,
-    pub emissions: Option<GramsCo2e>,
+    pub emissions: Option<Grams>,
 }
 
 impl Usage {
     /// Nothing used, with present zero emissions.
-    pub const ZERO: Self = Self { energy: Joules::ZERO, emissions: Some(GramsCo2e::ZERO) };
+    pub const ZERO: Self = Self { energy: Joules::ZERO, emissions: Some(Grams::ZERO) };
 }
 
 impl Default for Usage {
@@ -89,7 +89,7 @@ impl Default for PowerUsageEffectiveness {
 pub fn measure(catalog: &SourceCatalog, sample_store: &SampleStore, segment: &Segment) -> Usage {
     let intensity = catalog.intensity_of(segment.source);
     let Some(interval) = TimeInterval::new(segment.from, segment.to).ok().filter(|_| segment.from < segment.to) else {
-        return Usage { energy: Joules::ZERO, emissions: intensity.map(|_| GramsCo2e::ZERO) };
+        return Usage { energy: Joules::ZERO, emissions: intensity.map(|_| Grams::ZERO) };
     };
     Usage {
         energy: sample_store.energy(segment.source, &interval).unwrap_or_default(),
@@ -140,8 +140,8 @@ pub fn count_samples(
 mod segment_tests {
     use super::*;
     use crate::domain::{
-        Fidelity, GridLocation, PowerDomain, PowerScope, ProviderId, Sample, SampleKind, SourceDescription,
-        Timestamp,
+        Fidelity, GridLocation, IntensityUnit, PowerDomain, PowerScope, ProviderId, Sample, SampleKind,
+        SourceDescription, Timestamp,
     };
 
     /// `ms` milliseconds after the epoch.
@@ -167,7 +167,7 @@ mod segment_tests {
             sample_kind,
             fidelity: Fidelity::Stated,
         };
-        let grid = SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Stated };
+        let grid = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Stated, unit: IntensityUnit::GramsCo2eq };
         SourceCatalog {
             descriptions: HashMap::from([
                 (cpu(), power(PowerDomain::Cpu, SampleKind::Instant)),

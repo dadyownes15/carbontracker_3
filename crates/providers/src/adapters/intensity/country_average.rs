@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use carbontracker::{Fidelity, GridLocation, ProviderId};
+use carbontracker::{Fidelity, GridLocation, IntensityUnit, ProviderId, SourceDescription};
 
 use crate::adapters::intensity::constant::constant_intensity;
 use crate::domain::location::{CountryCode, Location};
@@ -14,6 +14,9 @@ use crate::ports::{Outcome, Probed};
 /// intensity of electricity (lifecycle, gCO2eq/kWh), CC BY. Each row keeps
 /// its year (mostly 2022–2024).
 const TABLE: &str = include_str!("../../../data/carbon-intensities.csv");
+
+/// The table's figures are lifecycle CO2 equivalents.
+pub(crate) const UNIT: IntensityUnit = IntensityUnit::GramsCo2eq;
 
 static INTENSITIES: LazyLock<HashMap<CountryCode, f64>> = LazyLock::new(|| {
     TABLE
@@ -45,8 +48,9 @@ pub(crate) fn probe_country_average(id: ProviderId, location: Option<&Location>)
     let location = location.ok_or("no location")?;
     let country = location.country().ok_or_else(|| format!("{location} names no country"))?;
     let g_per_kwh = country_intensity(country).ok_or_else(|| format!("no figure for {country} in the table"))?;
-    let described = GridLocation::Country { country_code: country.to_string() };
-    Ok((constant_intensity(id, g_per_kwh, described, Fidelity::Modelled), g_per_kwh))
+    let location = Some(GridLocation::Country { country_code: country.to_string() });
+    let described = SourceDescription::Intensity { location, fidelity: Fidelity::Modelled, unit: UNIT };
+    Ok((constant_intensity(id, g_per_kwh, described), g_per_kwh))
 }
 
 #[cfg(test)]
@@ -71,8 +75,9 @@ mod tests {
     #[test]
     fn a_country_zone_or_estimate_serves_its_country_modelled() {
         let dk = SourceDescription::Intensity {
-            location: GridLocation::Country { country_code: "DK".into() },
+            location: Some(GridLocation::Country { country_code: "DK".into() }),
             fidelity: Fidelity::Modelled,
+            unit: IntensityUnit::GramsCo2eq,
         };
         let estimate = Estimate { country: CountryCode::new("DK").unwrap(), coordinates: None, by: "test" };
 

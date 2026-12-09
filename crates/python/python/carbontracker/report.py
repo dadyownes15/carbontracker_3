@@ -44,6 +44,9 @@ class Run:
     """``None`` for a run that never ended normally, as are energy and emissions."""
     energy_kwh: Optional[float]
     emissions_g: Optional[float]
+    emissions_unit: Optional[str]
+    """What ``emissions_g`` counts: ``"gCO2"`` or ``"gCO2eq"``; ``None``
+    without emissions."""
     complete: bool
 
 
@@ -58,6 +61,8 @@ class SpanGroup:
     min_kwh: float
     max_kwh: float
     emissions_g: Optional[float]
+    emissions_unit: Optional[str]
+    """What ``emissions_g`` counts. The same path in two units is two groups."""
     without_emissions: int
     """Spans whose energy had no grid intensity."""
 
@@ -69,8 +74,11 @@ class Total:
     runs: int
     duration_s: float
     energy_kwh: float
-    emissions_g: Optional[float]
-    """Over the runs with emissions; ``None`` if none had any."""
+    """Over every complete run."""
+    emissions_g: Dict[str, float]
+    """Over the runs with emissions, one sum per unit, e.g.
+    ``{"gCO2eq": 612.0}``: grams that count different things are never
+    added. Empty if no run had any."""
     without_emissions: int
 
 

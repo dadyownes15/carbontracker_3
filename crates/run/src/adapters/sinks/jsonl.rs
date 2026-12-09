@@ -67,8 +67,8 @@ impl Sink for JsonlSink {
         }
         self.write(None, Line::Run(started.header.clone()))?;
         self.write(None, Line::Probe(started.probe.clone()))?;
-        let catalog = self.encoder.catalog(&started.catalog);
-        self.write(None, catalog)
+        let catalog = self.encoder.catalog(&started.catalog, &started.served_by);
+        self.write(None, catalog.map_err(|missing| io::Error::new(io::ErrorKind::InvalidData, missing))?)
     }
 
     fn event(&mut self, event: &TrackerEvent) -> io::Result<()> {
@@ -77,7 +77,7 @@ impl Sink for JsonlSink {
     }
 
     fn gap(&mut self) -> io::Result<()> {
-        self.write(None, Line::Gap)
+        self.write(None, Line::Gap {})
     }
 
     fn outcome(&mut self, outcome: &Outcome) -> io::Result<()> {
@@ -153,7 +153,7 @@ mod tests {
         let kept = Kept::default();
         let mut lines = LineWriter::new(BufWriter::new(kept.clone()));
         for count in 1..=3 {
-            lines.write(&Record { at: chrono::DateTime::UNIX_EPOCH, line: Line::Gap }).unwrap();
+            lines.write(&Record { at: chrono::DateTime::UNIX_EPOCH, line: Line::Gap {} }).unwrap();
             let flushed = String::from_utf8(kept.flushed.lock().unwrap().clone()).unwrap();
             assert_eq!(flushed.lines().count(), count, "{flushed:?}");
         }

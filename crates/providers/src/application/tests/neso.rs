@@ -13,6 +13,7 @@ use crate::adapters::intensity::neso::{probe_neso, probe_neso_forecast, Api, NES
 use crate::domain::location::{Coordinates, CountryCode, Estimate, Location};
 use crate::ports::Outcome;
 use carbontracker::ProviderId;
+use carbontracker::IntensityUnit;
 
 pub(super) const INTENSITY: &str = include_str!("fixtures/neso/intensity.json");
 const INTENSITY_PT24H: &str = include_str!("fixtures/neso/intensity_pt24h.json");
@@ -124,8 +125,9 @@ async fn gb_is_read_from_the_latest_national_actual_and_reported_once() {
     assert_eq!(
         described(&outcome),
         SourceDescription::Intensity {
-            location: GridLocation::Zone { zone_id: "GB".to_owned() },
-            fidelity: Fidelity::Measured
+            location: Some(GridLocation::Zone { zone_id: "GB".to_owned() }),
+            fidelity: Fidelity::Measured,
+            unit: IntensityUnit::GramsCo2, // AC/PROV-56: NESO counts CO2 alone.
         }
     );
     let [first, second] = read_twice(outcome).await;
@@ -162,8 +164,9 @@ async fn a_region_is_read_from_the_current_half_hours_forecast() {
     assert_eq!(
         described(&outcome),
         SourceDescription::Intensity {
-            location: GridLocation::Zone { zone_id: "GB-NESO-13".to_owned() },
-            fidelity: Fidelity::Measured
+            location: Some(GridLocation::Zone { zone_id: "GB-NESO-13".to_owned() }),
+            fidelity: Fidelity::Measured,
+            unit: IntensityUnit::GramsCo2, // AC/PROV-56: NESO counts CO2 alone.
         }
     );
     let [first, second] = read_twice(outcome).await;
@@ -217,7 +220,7 @@ async fn a_country_or_coordinates_in_great_britain_read_gb_national() {
         let (outcome, _) = probe_neso(ID, api(&server), Some(&location)).await.unwrap();
 
         assert!(
-            matches!(described(&outcome), SourceDescription::Intensity { location: GridLocation::Zone { ref zone_id }, .. } if zone_id == "GB"),
+            matches!(described(&outcome), SourceDescription::Intensity { location: Some(GridLocation::Zone { ref zone_id }), .. } if zone_id == "GB"),
             "{location:?}"
         );
     }

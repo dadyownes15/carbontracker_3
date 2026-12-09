@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
+use carbontracker::IntensityUnit;
 
 use carbontracker::{
     SubscriptionEnded, ConfigError, Cooldown, Failure, FetchPolicy, Fidelity, GridLocation, Observation, PowerDomain,
@@ -41,8 +42,9 @@ fn power() -> SourceDescription {
 
 fn grid() -> SourceDescription {
     SourceDescription::Intensity {
-        location: GridLocation::Global,
+        location: Some(GridLocation::Global),
         fidelity: Fidelity::Stated,
+        unit: IntensityUnit::GramsCo2eq,
     }
 }
 

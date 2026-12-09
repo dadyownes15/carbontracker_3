@@ -2,7 +2,7 @@
 //! depends on the host's hardware or the network.
 
 use carbontracker::{
-    start, Fidelity, GramsCo2ePerKwh, GridLocation, PowerDomain, PowerScope, SourceDescription, TrackerConfig, Watts,
+    start, Fidelity, GramsPerKwh, GridLocation, PowerDomain, PowerScope, SourceDescription, TrackerConfig, Watts,
 };
 use carbontracker_providers::{Pinned, ProbeConfig, ProbeProgress, ProviderRegistry, Verdict};
 
@@ -10,7 +10,7 @@ fn pinned() -> ProbeConfig {
     ProbeConfig {
         pinned: Pinned {
             power: Some(Watts::new(10.0).unwrap()),
-            intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()),
+            intensity: Some(GramsPerKwh::new(100.0).unwrap()),
             ..Pinned::default()
         },
         ..ProbeConfig::default()
@@ -25,7 +25,7 @@ async fn the_resolution_reports_what_answered() {
     let serving: Vec<&str> = resolution
         .candidates()
         .iter()
-        .filter(|outcome| matches!(outcome.verdict, Verdict::Serving(_)))
+        .filter(|outcome| matches!(outcome.verdict, Verdict::Serving(_) | Verdict::Forecasting { .. }))
         .map(|outcome| outcome.name)
         .collect();
     assert_eq!(serving, vec!["static", "static", "static"], "power, intensity and its forecast are all pinned");
@@ -49,7 +49,7 @@ async fn progress_reports_each_candidate_tried_and_decided() {
 
 /// AC/PROV-1
 /// Regression: the `Global` fallback and a zone source both resolved, and
-/// hash order picked between them (171 vs 475 gCO2/kWh across runs).
+/// hash order picked between them (171 vs 475 g/kWh across runs).
 #[tokio::test]
 async fn exactly_one_intensity_resolves() {
     let mut config = pinned();
@@ -73,7 +73,7 @@ async fn the_resolution_starts_a_tracker_over_the_winners_alone() {
     let catalog = answer.await.unwrap().unwrap();
     assert_eq!(catalog.sources.len(), 2, "power and intensity");
     let intensity = *catalog.pairs.values().next().expect("an intensity resolves");
-    assert!(matches!(&catalog.sources[&intensity], SourceDescription::Intensity { location, .. } if location == forecaster.location()));
+    assert!(matches!(&catalog.sources[&intensity], SourceDescription::Intensity { location, .. } if location.as_ref() == forecaster.location()));
 }
 
 /// AC/PROV-11
@@ -87,7 +87,7 @@ fn an_invalid_zone_is_refused_before_probing() {
 /// Only the intensity pinned, so every power candidate on this host is tried.
 fn power_probed() -> ProbeConfig {
     ProbeConfig {
-        pinned: Pinned { intensity: Some(GramsCo2ePerKwh::new(100.0).unwrap()), ..Pinned::default() },
+        pinned: Pinned { intensity: Some(GramsPerKwh::new(100.0).unwrap()), ..Pinned::default() },
         ..ProbeConfig::default()
     }
 }
@@ -141,7 +141,7 @@ async fn power_probing_always_measures_the_cpu_and_only_whole_devices() {
     let resolution = ProviderRegistry::new(power_probed()).unwrap().probe().await;
     let power = power_sources(&resolution);
 
-    assert!(power.iter().any(|(domain, ..)| *domain == PowerDomain::Cpu), "generic-cpu at worst: {resolution}");
+    assert!(power.iter().any(|(domain, ..)| *domain == PowerDomain::Cpu), "generic-cpu at worst: {:?}", resolution.candidates());
     assert!(power.iter().all(|(_, _, scope, _)| *scope == PowerScope::DeviceTotal), "{power:?}");
 }
 
@@ -163,14 +163,14 @@ async fn a_stated_gpu_or_cpu_draw_settles_that_part_and_leaves_the_rest_probed()
         let resolution = ProviderRegistry::new(config).unwrap().probe_with(|step| progress.push(step)).await;
 
         let of_domain: Vec<_> = power_sources(&resolution).into_iter().filter(|(d, ..)| *d == domain).collect();
-        assert_eq!(of_domain.len(), 1, "{resolution}");
+        assert_eq!(of_domain.len(), 1, "{:?}", resolution.candidates());
         assert_eq!((of_domain[0].1.as_str(), of_domain[0].3), ("static", Fidelity::Stated));
         assert_eq!(power_decided(&progress).first(), Some(&candidate));
 
         let verdict = |name: &str| resolution.candidates().iter().find(|outcome| outcome.name == name).map(|o| o.verdict.clone());
-        assert_eq!(verdict(settled), Some(Verdict::Covered), "{resolution}");
+        assert_eq!(verdict(settled), Some(Verdict::Covered), "{:?}", resolution.candidates());
         let tried = progress.iter().any(|step| matches!(step, ProbeProgress::Probing { candidate } if *candidate == probed));
         // generic-cpu is the last power candidate: a SoC probe may already serve the CPU.
-        assert!(tried || verdict(probed) == Some(Verdict::Covered), "{probed} is left to the chain: {resolution}");
+        assert!(tried || verdict(probed) == Some(Verdict::Covered), "{probed} is left to the chain: {:?}", resolution.candidates());
     }
 }

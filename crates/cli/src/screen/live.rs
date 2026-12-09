@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use carbontracker::{Observation, SampleKind, SourceDescription, SourceId, Timestamp};
+use carbontracker::{IntensityUnit, Observation, SampleKind, SourceDescription, SourceId, Timestamp};
 use carbontracker_providers::Verdict;
 use carbontracker_run::presentation::PowerPart;
 use carbontracker_run::{presentation, ForecastSource};
@@ -103,7 +103,7 @@ pub struct KeyNote {
 struct Latest {
     /// The last sample, for a total's slope.
     last: Option<(Timestamp, f64)>,
-    /// Watts or gCO2eq/kWh.
+    /// Watts, or grams per kWh in the intensity's unit.
     value: Option<f64>,
     /// Why the last read failed; cleared by the next sample.
     failed: Option<String>,
@@ -160,7 +160,7 @@ impl Live {
             Msg::Probing(name) => self.set(name, Status::Probing),
             Msg::Decided(name, verdict) => {
                 let status = match verdict {
-                    Verdict::Serving(_) => Status::Serving,
+                    Verdict::Serving(_) | Verdict::Located(_) | Verdict::Forecasting { .. } => Status::Serving,
                     Verdict::Declined(reason) => Status::Declined(reason),
                     Verdict::Covered => Status::Standby,
                     Verdict::NotWanted => Status::NotAsked,
@@ -228,12 +228,21 @@ impl Live {
         any.then_some(total)
     }
 
-    /// The latest grid intensity in gCO2eq/kWh.
+    /// The latest grid intensity, in its [unit](Self::unit) per kWh.
     pub fn intensity(&self) -> Option<f64> {
         self.intensity_source().and_then(|source| self.value(source))
     }
 
-    /// The emission rate now, in gCO2eq/h: power × PUE × intensity.
+    /// What the intensity's grams count; `None` without one.
+    pub fn unit(&self) -> Option<IntensityUnit> {
+        match self.intensity_source()?.description {
+            SourceDescription::Intensity { unit, .. } => Some(unit),
+            SourceDescription::Power { .. } => None,
+        }
+    }
+
+    /// The emission rate now, in grams of the [unit](Self::unit) an hour:
+    /// power × PUE × intensity.
     pub fn rate(&self) -> Option<f64> {
         Some(self.watts()? * self.pue * self.intensity()? / 1000.0)
     }
@@ -294,7 +303,7 @@ impl Live {
 
     fn location_line(&self) -> KindLine {
         let place = self.intensity_source().and_then(|source| match &source.description {
-            SourceDescription::Intensity { location, .. } => Some(presentation::grid(location)),
+            SourceDescription::Intensity { location, .. } => Some(presentation::intensity_grid(location.as_ref())),
             SourceDescription::Power { .. } => None,
         });
         // The serving candidate behind no source is the location's.
@@ -327,11 +336,14 @@ impl Live {
         let Some(source) = self.intensity_source() else { return Self::none("intensity") };
         let failure = self.failures(&[source]);
         let value = match self.intensity() {
-            Some(g) => stale(format!("{g:.0} gCO2eq/kWh"), failure.is_some()),
+            Some(g) => stale(format!("{g:.0} {}", presentation::unit::intensity_symbol(self.unit())), failure.is_some()),
             None => "…".to_owned(),
         };
-        let SourceDescription::Intensity { location, fidelity } = &source.description else { return Self::none("intensity") };
-        let by = presentation::provided(presentation::intensity_what(location, *fidelity), Some(source.served_by));
+        let SourceDescription::Intensity { location, fidelity, unit } = &source.description else {
+            return Self::none("intensity");
+        };
+        let what = presentation::intensity_what(location.as_ref(), *fidelity, *unit);
+        let by = presentation::provided(what, Some(source.served_by));
         KindLine { label: "intensity", value, how: Some(How::of(*fidelity)), by, failure }
     }
 
@@ -358,11 +370,14 @@ impl Live {
         (!failures.is_empty()).then(|| failures.join("; "))
     }
 
-    /// The emission line: `Emitting 12.3 gCO2eq/h right now`.
+    /// The emission line, in the intensity's unit: `Emitting 12.3 gCO2eq/h right now`.
     pub fn headline(&self) -> String {
         match (&self.error, self.rate()) {
             (Some(error), _) => format!("cannot check: {error}"),
-            (None, Some(rate)) => format!("Emitting {rate:.1} gCO2eq/h right now (PUE {})", self.pue),
+            (None, Some(rate)) => {
+                let grams = presentation::unit::emissions_symbol(self.unit());
+                format!("Emitting {rate:.1} {grams}/h right now (PUE {})", self.pue)
+            }
             (None, None) if self.started => match self.lines().into_iter().find_map(|line| line.failure) {
                 Some(failure) => format!("No rate yet: {failure}"),
                 None => "Waiting for the first readout…".to_owned(),
@@ -470,8 +485,9 @@ pub(crate) mod tests {
         Source {
             id: id(provider),
             description: SourceDescription::Intensity {
-                location: GridLocation::Zone { zone_id: "DK-DK2".into() },
+                location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
                 fidelity,
+                unit: IntensityUnit::GramsCo2eq,
             },
             served_by: by,
         }
@@ -479,7 +495,7 @@ pub(crate) mod tests {
 
     pub(crate) fn forecast() -> ForecastSource {
         ForecastSource {
-            location: GridLocation::Zone { zone_id: "DK-DK2".into() },
+            location: Some(GridLocation::Zone { zone_id: "DK-DK2".into() }),
             horizon: Duration::from_secs(24 * 3600),
             fidelity: Fidelity::Modelled,
             served_by: "projection",
@@ -501,8 +517,8 @@ pub(crate) mod tests {
     /// A probed machine: rapl and nvml power, live intensity, a projected forecast.
     pub(crate) fn probed() -> Live {
         let mut live = Live::new(1.5);
-        live.apply(Msg::Decided("rapl", Verdict::Serving(vec!["cpu".into()])));
-        live.apply(Msg::Decided("nvml", Verdict::Serving(vec!["gpu".into()])));
+        live.apply(Msg::Decided("rapl", Verdict::Serving(vec![SourceId::new(ProviderId(1), 0)])));
+        live.apply(Msg::Decided("nvml", Verdict::Serving(vec![SourceId::new(ProviderId(2), 0)])));
         live.apply(Msg::Decided("powermetrics", Verdict::Declined("macOS only".into())));
         live.apply(Msg::Decided("ip-geolocation", Verdict::Serving(vec![])));
         live.apply(Msg::Decided("electricity-maps", Verdict::Serving(vec![])));
@@ -678,7 +694,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stated_location_names_no_provider() {
         let mut live = Live::new(1.0);
-        live.apply(Msg::Decided("stated-location", Verdict::Serving(vec!["DK-DK2".into()])));
+        live.apply(Msg::Decided("stated-location", Verdict::Located(carbontracker_providers::Location::Stated(GridLocation::Zone { zone_id: "DK-DK2".into() }))));
         live.apply(Msg::Started { sources: vec![intensity(3, "energinet", Fidelity::Measured)], forecast: Some(forecast()) });
         let lines = live.lines();
         let location = lines.iter().find(|line| line.label == "location").unwrap();

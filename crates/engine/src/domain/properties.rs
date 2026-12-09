@@ -19,6 +19,7 @@ use super::{
 };
 use super::session::Relying;
 use super::timeline::{CutPlaced, Segment, Timeline};
+use crate::IntensityUnit;
 
 /// `secs` seconds after the epoch.
 fn t(secs: i64) -> Timestamp {
@@ -86,8 +87,9 @@ fn catalog() -> SourceCatalog {
             (
                 grid(),
                 SourceDescription::Intensity {
-                    location: GridLocation::Global,
+                    location: Some(GridLocation::Global),
                     fidelity: Fidelity::Stated,
+                    unit: IntensityUnit::GramsCo2eq,
                 },
             ),
         ]),

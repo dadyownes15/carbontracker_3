@@ -1,11 +1,12 @@
 //! Runs read back from their records: what each measured, summed across
-//! runs, and their settled spans grouped by path.
+//! runs, and their settled spans grouped by path. Emissions in different
+//! units are never added: they are summed per [IntensityUnit].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 
-use super::record::{self, Line, Outcome, Session};
+use super::record::{self, IntensityUnit, Line, Outcome, Session};
 
 /// The runs read so far, and the files that could not be read.
 #[derive(Debug, Clone, Default)]
@@ -14,7 +15,11 @@ pub struct Report {
     pub runs: Vec<Run>,
     pub unreadable: Vec<Unreadable>,
     spans: Vec<SpanGroup>,
-    index: HashMap<String, usize>,
+    /// Where each of `spans` was first seen: the start of the earliest run
+    /// that settled it, and its place in that run. Keeps the groups in the
+    /// order the runs started, whatever order their files are read in.
+    first: Vec<(DateTime<Utc>, usize)>,
+    index: HashMap<(String, Option<IntensityUnit>), usize>,
     /// Keeps only this project's runs, and those of the projects below it.
     project: Option<String>,
 }
@@ -25,7 +30,7 @@ pub struct Run {
     /// Where the record was read from.
     pub file: String,
     pub started: DateTime<Utc>,
-    pub frontend: String,
+    pub frontend: record::Frontend,
     pub command: Vec<String>,
     /// The project the run belongs to.
     pub project: Option<String>,
@@ -37,6 +42,9 @@ pub struct Run {
     pub outcome: Option<Outcome>,
     /// `None` if the run never ended normally.
     pub session: Option<Session>,
+    /// What its emissions count: its intensity's unit. `None` without an
+    /// intensity, and so without emissions.
+    pub unit: Option<IntensityUnit>,
 }
 
 impl Run {
@@ -64,13 +72,14 @@ pub struct Unreadable {
 }
 
 /// The complete runs, summed.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Total {
     pub runs: usize,
     pub duration_s: f64,
+    /// Over every run: energy is one quantity whatever the intensity.
     pub energy_kwh: f64,
-    /// Over the runs with emissions; `None` if none had any.
-    pub emissions_g: Option<f64>,
+    /// Over the runs with emissions, one sum per unit; empty if none had any.
+    pub emissions_g: BTreeMap<IntensityUnit, f64>,
     /// Runs whose energy had no intensity to bill it against.
     pub without_emissions: usize,
 }
@@ -80,6 +89,9 @@ pub struct Total {
 pub struct SpanGroup {
     /// The names from the root down, e.g. `epoch/eval`.
     pub path: String,
+    /// What its emissions count; `None` for the spans of runs without an
+    /// intensity. The same path in two units is two groups.
+    pub unit: Option<IntensityUnit>,
     pub count: u64,
     pub energy_kwh: f64,
     pub min_kwh: f64,
@@ -112,6 +124,13 @@ impl Report {
                 return;
             }
         };
+        let unit = match unit(&records) {
+            Ok(unit) => unit,
+            Err(reason) => {
+                self.unreadable.push(Unreadable { file: file.to_owned(), reason });
+                return;
+            }
+        };
         let mut lines = records.into_iter();
         let Some(record::Record { at: started, line: Line::Run(header) }) = lines.next() else {
             unreachable!("read checks for the header");
@@ -131,8 +150,10 @@ impl Report {
             first_root_span: None,
             outcome: None,
             session: None,
+            unit,
         };
         let mut started_spans: HashMap<u64, (String, Option<u64>)> = HashMap::new();
+        let mut settled = 0;
         for record in lines {
             match record.line {
                 Line::SpanStarted(span) => {
@@ -143,7 +164,8 @@ impl Report {
                 }
                 Line::SpanSettled(span) => {
                     let path = path(&started_spans, span.span, &span.name);
-                    self.settle(path, span.energy_kwh, span.emissions_g);
+                    self.settle(path, unit, (started, settled), span.energy_kwh, span.emissions_g);
+                    settled += 1;
                 }
                 Line::Outcome(outcome) => run.outcome = Some(outcome),
                 Line::Session(session) => run.session = Some(session),
@@ -152,6 +174,7 @@ impl Report {
         }
         let at = self.runs.partition_point(|other| other.started <= run.started);
         self.runs.insert(at, run);
+        self.order_spans();
     }
 
     /// The runs without a `session` line, left out of [Report::total].
@@ -162,28 +185,32 @@ impl Report {
     /// The complete runs' `session` lines, summed.
     pub fn total(&self) -> Total {
         let mut total = Total::default();
-        for session in self.runs.iter().filter_map(|run| run.session.as_ref()) {
+        for (run, session) in self.runs.iter().filter_map(|run| Some((run, run.session.as_ref()?))) {
             total.runs += 1;
             total.duration_s += session.duration_s;
             total.energy_kwh += session.energy_kwh;
-            match session.emissions_g {
-                Some(grams) => *total.emissions_g.get_or_insert(0.0) += grams,
-                None => total.without_emissions += 1,
+            match (session.emissions_g, run.unit) {
+                (Some(grams), Some(unit)) => *total.emissions_g.entry(unit).or_insert(0.0) += grams,
+                // `unit` refuses emissions without an intensity.
+                (Some(_), None) | (None, _) => total.without_emissions += 1,
             }
         }
         total
     }
 
-    /// The span groups, in the order their paths were first seen.
+    /// The span groups, in the order their paths were first seen, going
+    /// through the runs in the order they started.
     pub fn spans(&self) -> &[SpanGroup] {
         &self.spans
     }
 
-    fn settle(&mut self, path: String, kwh: f64, grams: Option<f64>) {
-        let spans = &mut self.spans;
-        let index = *self.index.entry(path.clone()).or_insert_with(|| {
+    fn settle(&mut self, path: String, unit: Option<IntensityUnit>, seen: (DateTime<Utc>, usize), kwh: f64, grams: Option<f64>) {
+        let (spans, first) = (&mut self.spans, &mut self.first);
+        let index = *self.index.entry((path.clone(), unit)).or_insert_with(|| {
+            first.push(seen);
             spans.push(SpanGroup {
                 path,
+                unit,
                 count: 0,
                 energy_kwh: 0.0,
                 min_kwh: f64::INFINITY,
@@ -193,6 +220,7 @@ impl Report {
             });
             spans.len() - 1
         });
+        self.first[index] = self.first[index].min(seen);
         let group = &mut self.spans[index];
         group.count += 1;
         group.energy_kwh += kwh;
@@ -203,6 +231,54 @@ impl Report {
             None => group.without_emissions += 1,
         }
     }
+
+    /// Puts the groups in the order they were first seen.
+    fn order_spans(&mut self) {
+        let mut order: Vec<usize> = (0..self.spans.len()).collect();
+        order.sort_by_key(|&index| self.first[index]);
+        let mut spans: Vec<Option<SpanGroup>> = std::mem::take(&mut self.spans).into_iter().map(Some).collect();
+        self.spans = order.iter().map(|&index| spans[index].take().expect("each group once")).collect();
+        self.first = order.iter().map(|&index| self.first[index]).collect();
+        for (at, group) in self.spans.iter().enumerate() {
+            self.index.insert((group.path.clone(), group.unit), at);
+        }
+    }
+}
+
+/// What a record's emissions count: the unit of its catalog's intensities,
+/// which must agree. `None` without an intensity, which a record with
+/// emissions must have.
+fn unit(records: &[record::Record]) -> Result<Option<IntensityUnit>, String> {
+    let units: BTreeSet<IntensityUnit> = records
+        .iter()
+        .filter_map(|record| match &record.line {
+            Line::Catalog(catalog) => Some(&catalog.sources),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|source| match source {
+            record::Source::Intensity { unit, .. } => Some(*unit),
+            record::Source::Power { .. } => None,
+        })
+        .collect();
+    match units.len() {
+        0 if has_emissions(records) => Err("it has emissions but no intensity to say what they count".to_owned()),
+        0 => Ok(None),
+        1 => Ok(units.into_iter().next()),
+        _ => {
+            let units: Vec<&str> = units.iter().map(|unit| unit.symbol()).collect();
+            Err(format!("its intensities count different things ({}), which can't be added", units.join(", ")))
+        }
+    }
+}
+
+/// Whether any span or the session has emissions.
+fn has_emissions(records: &[record::Record]) -> bool {
+    records.iter().any(|record| match &record.line {
+        Line::SpanSettled(span) => span.emissions_g.is_some(),
+        Line::Session(session) => session.emissions_g.is_some(),
+        _ => false,
+    })
 }
 
 /// The names from the root down to `span`, joined by `/`.

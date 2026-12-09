@@ -1,11 +1,10 @@
 //! [Resolution]: what probing found, and [ProbeProgress] while it runs.
 
 use std::collections::HashMap;
-use std::fmt;
 
 use carbontracker::{Cooldown, Fidelity, GridLocation, Provider, ProviderId, SourceDescription, SourceId, Sources};
 
-use crate::adapters::intensity::constant::WORLD_AVERAGE_G_CO2_PER_KWH;
+use crate::adapters::intensity::constant::WORLD_AVERAGE_G_PER_KWH;
 use crate::application::forecaster::Forecaster;
 use crate::application::registry::flat;
 use crate::domain::location::Location;
@@ -13,8 +12,7 @@ use crate::domain::verdict::{CandidateOutcome, Verdict};
 
 /// What probing found: every candidate the registry tried, in chain order,
 /// the sources the winners serve, and the forecast. [Resolution::resolve]
-/// turns it into [Sources] and a [Forecaster]; its `Display` is a summary for
-/// a frontend to show.
+/// turns it into [Sources] and a [Forecaster].
 pub struct Resolution {
     pub(crate) providers: HashMap<ProviderId, Box<dyn Provider>>,
     pub(crate) descriptions: HashMap<SourceId, SourceDescription>,
@@ -95,38 +93,19 @@ impl Resolution {
         // The forecast chain always ends in a projection.
         let forecaster = self.forecaster.unwrap_or_else(|| {
             let day = std::time::Duration::from_secs(24 * 60 * 60);
-            flat(WORLD_AVERAGE_G_CO2_PER_KWH, GridLocation::Global, day, Fidelity::Assumed, "projection")
+            flat(WORLD_AVERAGE_G_PER_KWH, Some(GridLocation::Global), day, Fidelity::Assumed, "projection")
         });
         (sources, forecaster)
     }
 }
 
-impl fmt::Display for Resolution {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, outcome) in self.candidates.iter().enumerate() {
-            if index > 0 {
-                writeln!(formatter)?;
-            }
-            write!(formatter, "{}: {}", outcome.name, outcome.verdict)?;
-        }
-        Ok(())
-    }
-}
-
 /// What the registry is doing while it probes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ProbeProgress {
     /// About to try a candidate; may take a while (a driver, sudo, the network).
     Probing { candidate: &'static str },
-    /// Done with a candidate.
-    Decided { candidate: &'static str, verdict: Verdict },
-}
-
-impl fmt::Display for ProbeProgress {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Probing { candidate } => write!(formatter, "probing {candidate}…"),
-            Self::Decided { candidate, verdict } => write!(formatter, "{candidate}: {verdict}"),
-        }
-    }
+    /// Done with a candidate. `described` holds what each source a serving
+    /// verdict names measures, so the sources can be named before probing
+    /// ends; it is empty for any other verdict.
+    Decided { candidate: &'static str, verdict: Verdict, described: HashMap<SourceId, SourceDescription> },
 }

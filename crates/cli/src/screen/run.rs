@@ -19,7 +19,7 @@ impl Sink for ChannelSink {
     fn probing(&mut self, step: &ProbeProgress) -> io::Result<()> {
         let msg = match step {
             ProbeProgress::Probing { candidate } => Msg::Probing(candidate),
-            ProbeProgress::Decided { candidate, verdict } => Msg::Decided(candidate, verdict.clone()),
+            ProbeProgress::Decided { candidate, verdict, .. } => Msg::Decided(candidate, verdict.clone()),
         };
         self.send(msg)
     }
@@ -32,7 +32,8 @@ impl Sink for ChannelSink {
             .map(|(id, description)| Source {
                 id: *id,
                 description: description.clone(),
-                served_by: started.served_by.get(id).copied().unwrap_or("unknown"),
+                // Probing gives every source of the catalog a candidate.
+                served_by: started.served_by[id],
             })
             .collect();
         sources.sort_by_key(|source| (source.id.provider().0, source.id.slot()));
@@ -97,7 +98,7 @@ pub fn start(args: &Args) -> Result<Feed, String> {
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let thread = std::thread::spawn(move || {
         let failed = tx.clone();
-        let config = RunConfig { probe, tracker, frontend: "cli", project: None, name: None, command: crate::args::hide_keys(std::env::args()), sinks: vec![Box::new(ChannelSink(tx))] };
+        let config = RunConfig { probe, tracker, frontend: carbontracker_run::record::Frontend::Cli, project: None, name: None, command: crate::args::hide_keys(std::env::args()), sinks: vec![Box::new(ChannelSink(tx))] };
         let run = match carbontracker_run::start(config, |_, _| ()) {
             Ok(run) => run,
             Err(error) => {

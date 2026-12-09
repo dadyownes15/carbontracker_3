@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use carbontracker::{
-    CatalogReport, Failure, Fidelity, GridLocation, Joules, Observation, PowerDomain, PowerScope, ProviderError,
+    CatalogReport, Failure, Fidelity, GridLocation, IntensityUnit, Joules, Observation, PowerDomain, PowerScope, ProviderError,
     ProviderId, ReadoutId, ReportWarning, Sample, SampleKind, SessionReport, Skip, SourceDescription, SourceId,
     SourceSelection, SpanId, SpanReport, Timestamp, TrackerError, TrackerEvent, Usage, Work,
 };
@@ -20,6 +20,39 @@ const VERBOSITIES: [Verbosity; 3] = [Verbosity::Quiet, Verbosity::Normal, Verbos
 fn nvml() -> SourceId {
     SourceId::new(ProviderId(1), 0)
 }
+
+fn world() -> SourceId {
+    SourceId::new(ProviderId(2), 0)
+}
+
+fn xeon() -> SourceId {
+    SourceId::new(ProviderId(5), 0)
+}
+
+/// The power sources a report names: the GPU, and a modelled CPU.
+fn power_sources() -> HashMap<SourceId, SourceDescription> {
+    let device = |name: &str, domain, fidelity| SourceDescription::Power {
+        device_name: name.to_owned(),
+        domain,
+        scope: PowerScope::DeviceTotal,
+        sample_kind: SampleKind::Instant,
+        fidelity,
+    };
+    HashMap::from([
+        (nvml(), device("NVIDIA A100", PowerDomain::Gpu, Fidelity::Measured)),
+        (xeon(), device("Intel Xeon", PowerDomain::Cpu, Fidelity::Modelled)),
+    ])
+}
+
+/// The intensity a report names: the world-average grid.
+fn intensity_sources() -> HashMap<SourceId, SourceDescription> {
+    let grid = SourceDescription::Intensity { location: Some(GridLocation::Global), fidelity: Fidelity::Assumed, unit: IntensityUnit::GramsCo2eq };
+    HashMap::from([(world(), grid)])
+}
+
+/// The thin-coverage warning for the GPU, as printed.
+const THIN: &str = "no samples of NVIDIA A100 (gpu) landed inside this span; it was probably shorter than the \
+                    sampling interval, so lower the interval or lengthen the span";
 
 fn t(seconds: i64) -> Timestamp {
     chrono::DateTime::from_timestamp(1_761_659_000 + seconds, 0).unwrap()
@@ -43,25 +76,13 @@ fn started() -> Item {
 /// grid's `location` as recorded.
 fn started_on(location: Option<record::Location>) -> Item {
     let mut catalog = CatalogReport::default();
-    catalog.sources.insert(
-        nvml(),
-        SourceDescription::Power {
-            device_name: "NVIDIA A100".to_owned(),
-            domain: PowerDomain::Gpu,
-            scope: PowerScope::DeviceTotal,
-            sample_kind: SampleKind::Instant,
-            fidelity: Fidelity::Measured,
-        },
-    );
-    catalog.sources.insert(
-        SourceId::new(ProviderId(2), 0),
-        SourceDescription::Intensity { location: GridLocation::Global, fidelity: Fidelity::Assumed },
-    );
+    catalog.sources.insert(nvml(), power_sources()[&nvml()].clone());
+    catalog.sources.insert(world(), intensity_sources()[&world()].clone());
     Item::Started(Arc::new(Started {
         header: record::Header {
             format: record::FORMAT,
             carbontracker: "3.0.0".to_owned(),
-            frontend: "test".to_owned(),
+            frontend: record::Frontend::Python,
             command: Vec::new(),
             config: record::Config { interval_s: 1.0, pue: 1.0, components: None, location },
             epochs: None,
@@ -70,7 +91,7 @@ fn started_on(location: Option<record::Location>) -> Item {
         },
         probe: record::Probe { candidates: Vec::new() },
         catalog,
-        served_by: HashMap::from([(nvml(), "nvml")]),
+        served_by: HashMap::from([(nvml(), "nvml"), (world(), "global-average")]),
         cooldowns: HashMap::new(),
         fetch_timeout: Duration::from_secs(10),
         forecast: None,
@@ -83,7 +104,7 @@ fn started_forecasting(epochs: Option<record::Epochs>) -> Item {
     let mut started = Started::clone(&started);
     started.header.epochs = epochs;
     started.forecast = Some(ForecastSource {
-        location: GridLocation::Global,
+        location: Some(GridLocation::Global),
         horizon: Duration::from_secs(24 * 3600),
         fidelity: Fidelity::Assumed,
         served_by: "projection",
@@ -217,11 +238,11 @@ fn ended(warnings: Vec<ReportWarning>) -> Item {
     Item::Event(TrackerEvent::SessionEnded {
         report: Arc::new(SessionReport {
             per_source: HashMap::new(),
-            sources: HashMap::new(),
+            sources: power_sources(),
             total: none,
             claimed: none,
             unclaimed: none,
-            intensities: HashMap::new(),
+            intensities: intensity_sources(),
             duration: Duration::from_secs(1),
             samples: HashMap::new(),
             warnings,
@@ -233,9 +254,7 @@ fn ended(warnings: Vec<ReportWarning>) -> Item {
 #[test]
 fn an_estimate_leaves_out_the_world_average_only_when_it_was_asked_for() {
     let estimated = || {
-        ended(vec![ReportWarning::Estimated {
-            sources: vec!["Intel Xeon (cpu) modelled".to_owned(), "assumed world-average grid".to_owned()],
-        }])
+        ended(vec![ReportWarning::Estimated { sources: vec![world(), xeon()] }])
     };
     let printed = |location| {
         let (mut sink, out) = console(Verbosity::Quiet);
@@ -244,9 +263,9 @@ fn an_estimate_leaves_out_the_world_average_only_when_it_was_asked_for() {
         out.text()
     };
     let prefix = "CarbonTracker: WARNING - part of this total is an estimate, not measured on this machine: ";
-    assert_eq!(printed(None), format!("{prefix}Intel Xeon (cpu) modelled, assumed world-average grid\n"));
+    assert_eq!(printed(None), format!("{prefix}assumed world-average grid, modelled Intel Xeon (cpu)\n"));
     let global = Some(record::Location::Stated(record::Grid::Global));
-    assert_eq!(printed(global), format!("{prefix}Intel Xeon (cpu) modelled\n"));
+    assert_eq!(printed(global), format!("{prefix}modelled Intel Xeon (cpu)\n"));
 }
 
 /// The span `epoch` settled with `warnings`.
@@ -262,10 +281,10 @@ fn settled_as(name: &str, warnings: Vec<ReportWarning>) -> Item {
             span_id: SpanId::new(1),
             span_name: name.to_owned(),
             per_source: HashMap::new(),
-            sources: HashMap::new(),
+            sources: power_sources(),
             total: none,
             exclusive: none,
-            intensities: HashMap::new(),
+            intensities: intensity_sources(),
             duration: Duration::from_secs(1),
             samples: HashMap::new(),
             warnings,
@@ -277,8 +296,8 @@ fn settled_as(name: &str, warnings: Vec<ReportWarning>) -> Item {
 /// AC/OUT-11, AC/OUT-12, AC/OUT-33
 #[test]
 fn a_span_reports_warning_names_the_span_at_every_verbosity() {
-    let thin = ReportWarning::ThinCoverage { samples: 0, sources: vec!["NVIDIA A100 (gpu)".to_owned()] };
-    let expected = format!("CarbonTracker: WARNING - epoch: {thin}");
+    let thin = ReportWarning::ThinCoverage { samples: 0, sources: vec![nvml()] };
+    let expected = format!("CarbonTracker: WARNING - epoch: {THIN}");
     for verbosity in VERBOSITIES {
         let (mut sink, out) = console(verbosity);
         deliver(&mut sink, &started()).unwrap();
@@ -291,18 +310,18 @@ fn a_span_reports_warning_names_the_span_at_every_verbosity() {
 /// AC/OUT-36
 #[test]
 fn a_session_warning_a_span_already_printed_prints_once() {
-    let thin = ReportWarning::ThinCoverage { samples: 0, sources: vec!["NVIDIA A100 (gpu)".to_owned()] };
+    let thin = ReportWarning::ThinCoverage { samples: 0, sources: vec![nvml()] };
     let (mut sink, out) = console(Verbosity::Quiet);
     deliver(&mut sink, &started()).unwrap();
     deliver(&mut sink, &settled_as("train", vec![thin.clone()])).unwrap();
     deliver(&mut sink, &ended(vec![thin.clone()])).unwrap();
-    assert_eq!(out.text(), format!("CarbonTracker: WARNING - train: {thin}\n"));
+    assert_eq!(out.text(), format!("CarbonTracker: WARNING - train: {THIN}\n"));
 }
 
 /// AC/OUT-36
 #[test]
 fn a_span_reports_warning_prints_once_per_run() {
-    let thin = ReportWarning::ThinCoverage { samples: 0, sources: vec!["NVIDIA A100 (gpu)".to_owned()] };
+    let thin = ReportWarning::ThinCoverage { samples: 0, sources: vec![nvml()] };
     let (mut sink, out) = console(Verbosity::Quiet);
     deliver(&mut sink, &started()).unwrap();
     for name in ["epoch", "epoch", "epoch", "eval"] {
@@ -310,14 +329,14 @@ fn a_span_reports_warning_prints_once_per_run() {
     }
     assert_eq!(
         out.text(),
-        format!("CarbonTracker: WARNING - epoch: {thin}\nCarbonTracker: WARNING - eval: {thin}\n")
+        format!("CarbonTracker: WARNING - epoch: {THIN}\nCarbonTracker: WARNING - eval: {THIN}\n")
     );
 }
 
 /// AC/OUT-35
 #[test]
 fn a_span_reports_estimate_leaves_out_an_asked_for_world_average() {
-    let estimated = ReportWarning::Estimated { sources: vec!["assumed world-average grid".to_owned()] };
+    let estimated = ReportWarning::Estimated { sources: vec![world()] };
     let (mut sink, out) = console(Verbosity::Quiet);
     deliver(&mut sink, &started_on(Some(record::Location::Stated(record::Grid::Global)))).unwrap();
     deliver(&mut sink, &settled(vec![estimated])).unwrap();
@@ -348,4 +367,84 @@ fn a_blocks_warnings_print_without_the_block_at_quiet() {
         assert_eq!(warnings(&text), ["CarbonTracker: WARNING - the block rests on one epoch"], "{verbosity:?}: {text}");
         assert_eq!(text.contains("a block"), verbosity != Verbosity::Quiet, "{verbosity:?}: {text}");
     }
+}
+
+/// A run on a grid whose figures count `unit`, served by `provider`: its
+/// start, a reading of the grid, a settled epoch and the session's end, each
+/// with emissions.
+fn run_counting(provider: &'static str, unit: IntensityUnit) -> Vec<Item> {
+    let grid = SourceId::new(ProviderId(7), 0);
+    let dk1 = SourceDescription::Intensity {
+        location: Some(GridLocation::Zone { zone_id: "DK-DK1".to_owned() }),
+        fidelity: Fidelity::Measured,
+        unit,
+    };
+    let Item::Started(started) = started_on(None) else { unreachable!() };
+    let mut started = Started::clone(&started);
+    started.catalog.sources.remove(&world());
+    started.catalog.sources.insert(grid, dk1.clone());
+    started.served_by = HashMap::from([(nvml(), "nvml"), (grid, provider)]);
+    let usage = Usage { energy: Joules::new(36_000.0).unwrap(), emissions: Some(carbontracker::Grams::new(1.5).unwrap()) };
+    let intensities = HashMap::from([(grid, dk1)]);
+    vec![
+        Item::Started(Arc::new(started)),
+        Item::Event(TrackerEvent::ReadoutLanded {
+            readout: ReadoutId(1),
+            outcomes: Arc::new(HashMap::from([(grid, Observation::Samples(vec![Sample::new(t(1), 150.0)]))])),
+        }),
+        Item::Event(TrackerEvent::SpanSettled {
+            report: Arc::new(SpanReport {
+                span_id: SpanId::new(1),
+                span_name: "epoch".to_owned(),
+                per_source: HashMap::new(),
+                sources: power_sources(),
+                total: usage,
+                exclusive: usage,
+                intensities: intensities.clone(),
+                duration: Duration::from_secs(1),
+                samples: HashMap::new(),
+                warnings: Vec::new(),
+                selection: SourceSelection::All,
+            }),
+        }),
+        Item::Event(TrackerEvent::SessionEnded {
+            report: Arc::new(SessionReport {
+                per_source: HashMap::new(),
+                sources: power_sources(),
+                total: usage,
+                claimed: usage,
+                unclaimed: Usage { energy: Joules::new(0.0).unwrap(), emissions: None },
+                intensities,
+                duration: Duration::from_secs(1),
+                samples: HashMap::new(),
+                warnings: Vec::new(),
+            }),
+        }),
+    ]
+}
+
+/// AC/OUT-39: the reading, the settled span and the summary say what the
+/// grams count, as the grid's publisher states it; none hard-codes CO2eq.
+#[test]
+fn every_figure_names_its_intensitys_unit() {
+    let printed = |provider, unit| {
+        let (mut sink, out) = console(Verbosity::Everything);
+        for item in run_counting(provider, unit) {
+            deliver(&mut sink, &item).unwrap();
+        }
+        out.text()
+    };
+
+    let energinet = printed("energinet", IntensityUnit::GramsCo2);
+    for expected in ["grid DK-DK1 150 gCO2/kWh", "epoch settled: 0:00:01, 0.0100 kWh, 1.50 gCO2\n", "Intensity:  150 gCO2/kWh (average)", "CO2:        1.50 g"] {
+        assert!(energinet.contains(expected), "{expected:?} in {energinet}");
+    }
+    assert!(!energinet.contains("CO2eq"), "{energinet}");
+    assert!(!energinet.contains("equivalent to"), "the equivalents are in CO2eq: {energinet}");
+
+    let electricity_maps = printed("electricity-maps", IntensityUnit::GramsCo2eq);
+    for expected in ["grid DK-DK1 150 gCO2eq/kWh", "1.50 gCO2eq\n", "Intensity:  150 gCO2eq/kWh (average)", "CO2eq:      1.50 g"] {
+        assert!(electricity_maps.contains(expected), "{expected:?} in {electricity_maps}");
+    }
+
 }

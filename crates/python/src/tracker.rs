@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use carbontracker::{
-    GramsCo2ePerKwh, GridLocation, PowerUsageEffectiveness, SourceDescription, SourceId, SourceKind, Timestamp,
+    GramsPerKwh, GridLocation, PowerUsageEffectiveness, SourceDescription, SourceId, SourceKind, Timestamp,
     TrackerConfig, Watts,
 };
 use carbontracker_providers::{
@@ -124,7 +124,7 @@ impl Tracker {
                 cpu_power: watts("cpu_power", cpu_power)?,
                 gpu_power: watts("gpu_power", gpu_power)?,
                 intensity: intensity
-                    .map(|value| GramsCo2ePerKwh::new(value).map_err(|error| invalid(format!("intensity: {error}"))))
+                    .map(|value| GramsPerKwh::new(value).map_err(|error| invalid(format!("intensity: {error}"))))
                     .transpose()?,
             },
             // This process and its children, as they are now.
@@ -171,7 +171,7 @@ impl Tracker {
         let started_at = convert::seconds(&chrono::Utc::now());
         // The writer takes the GIL to print, even while this waits.
         let run = py
-            .detach(|| carbontracker_run::start(RunConfig { probe, tracker, frontend: "python", project, name, command: std::env::args().collect(), sinks }, projected))
+            .detach(|| carbontracker_run::start(RunConfig { probe, tracker, frontend: carbontracker_run::record::Frontend::Python, project, name, command: std::env::args().collect(), sinks }, projected))
             .map_err(stopped)?;
         let started = run.started();
         let location = started.header.config.location.as_ref().map(presentation::location);

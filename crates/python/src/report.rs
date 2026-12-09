@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use carbontracker_run::presentation::{self, report as text};
-use carbontracker_run::{SpanGroup, Total, check_project, project_folder, read_report};
+use carbontracker_run::{SpanGroup, Total, check_project, project_folder, read_report, record};
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -38,7 +38,7 @@ pub fn report(py: Python<'_>, mut paths: Vec<PathBuf>, project: Option<String>) 
         let item = PyDict::new(py);
         item.set_item("file", &run.file)?;
         item.set_item("started", crate::convert::seconds(&run.started))?;
-        item.set_item("frontend", &run.frontend)?;
+        item.set_item("frontend", run.frontend.name())?;
         item.set_item("project", &run.project)?;
         item.set_item("name", &run.name)?;
         item.set_item("command", &run.command)?;
@@ -47,7 +47,9 @@ pub fn report(py: Python<'_>, mut paths: Vec<PathBuf>, project: Option<String>) 
         item.set_item("signal", run.outcome.as_ref().and_then(|outcome| outcome.signal))?;
         item.set_item("duration_s", run.session.as_ref().map(|session| session.duration_s))?;
         item.set_item("energy_kwh", run.session.as_ref().map(|session| session.energy_kwh))?;
-        item.set_item("emissions_g", run.session.as_ref().and_then(|session| session.emissions_g))?;
+        let grams = run.session.as_ref().and_then(|session| session.emissions_g);
+        item.set_item("emissions_g", grams)?;
+        item.set_item("emissions_unit", unit(grams, run.unit))?;
         item.set_item("complete", run.is_complete())?;
         runs.append(item)?;
     }
@@ -90,6 +92,12 @@ pub fn equivalents(py: Python<'_>, grams: f64) -> PyResult<Bound<'_, PyDict>> {
     Ok(dict)
 }
 
+/// What `grams` counts, e.g. `gCO2eq`; `None` without them.
+fn unit(grams: Option<f64>, counts: Option<record::IntensityUnit>) -> Option<String> {
+    let unit = text::emissions_unit(grams, counts);
+    (!unit.is_empty()).then_some(unit)
+}
+
 fn span_group<'py>(py: Python<'py>, group: &SpanGroup) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("path", &group.path)?;
@@ -99,6 +107,7 @@ fn span_group<'py>(py: Python<'py>, group: &SpanGroup) -> PyResult<Bound<'py, Py
     dict.set_item("min_kwh", group.min_kwh)?;
     dict.set_item("max_kwh", group.max_kwh)?;
     dict.set_item("emissions_g", group.emissions_g)?;
+    dict.set_item("emissions_unit", unit(group.emissions_g, group.unit))?;
     dict.set_item("without_emissions", group.without_emissions)?;
     Ok(dict)
 }
@@ -108,7 +117,11 @@ fn total<'py>(py: Python<'py>, total: &Total) -> PyResult<Bound<'py, PyDict>> {
     dict.set_item("runs", total.runs)?;
     dict.set_item("duration_s", total.duration_s)?;
     dict.set_item("energy_kwh", total.energy_kwh)?;
-    dict.set_item("emissions_g", total.emissions_g)?;
+    let emissions = PyDict::new(py);
+    for (&counts, grams) in &total.emissions_g {
+        emissions.set_item(presentation::unit::grams(text::unit(counts)), grams)?;
+    }
+    dict.set_item("emissions_g", emissions)?;
     dict.set_item("without_emissions", total.without_emissions)?;
     Ok(dict)
 }
