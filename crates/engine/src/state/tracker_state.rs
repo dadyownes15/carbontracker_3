@@ -225,6 +225,12 @@ impl TrackerState {
         matches!(self.lifecycle, Lifecycle::Ended)
     }
 
+    /// The latest cut placed, for tests.
+    #[cfg(test)]
+    pub(crate) fn timelines_latest_cut(&self) -> Timestamp {
+        self.timelines.latest_cut()
+    }
+
     /// How many spans, samples and ledger entries are held, for the memory
     /// tests.
     #[cfg(test)]

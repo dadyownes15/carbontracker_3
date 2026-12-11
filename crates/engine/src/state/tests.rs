@@ -578,6 +578,78 @@ fn the_watchdog_reads_a_provider_nothing_else_has() {
     assert_eq!(driven.reads_started(GPU), 2);
 }
 
+/// AC/PROF-11..AC/PROF-18, AC/MEAS-2: each refusal in the table, and none
+/// places a cut or starts a read.
+#[test]
+fn every_refused_command_places_no_cut_and_starts_no_read() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    driven.gpu_read(1_000, 10.0, 1_010);
+    driven.stop(1, 2_000);
+    driven.gpu_read(2_000, 10.0, 2_010);
+    let (reads, effects) = (driven.reads_started(GPU), driven.effects.len());
+
+    let refused = |driven: &mut Driven, command: TrackerCommand| {
+        let before = driven.effects.len();
+        driven.command(command, 5_000);
+        let new = &driven.effects[before..];
+        assert_eq!(new.len(), 1, "only the refusal: {new:?}");
+        match &new[0] {
+            TrackerEffect::CommandRefused { error, .. } => error.clone(),
+            other => panic!("not refused: {other:?}"),
+        }
+    };
+    let start = |id: usize, parent: Option<usize>, sources: SourceSelection| TrackerCommand::Start {
+        id: SpanId::new(id),
+        name: "s".to_owned(),
+        parent: parent.map(SpanId::new),
+        sources,
+        at: at(3_000),
+    };
+    let stop = |id: usize| TrackerCommand::Stop { id: SpanId::new(id), work: Work::default(), at: at(3_000) };
+    let mark = |id: usize| TrackerCommand::Mark { id: SpanId::new(id), work: Work::default(), at: at(3_000) };
+
+    assert!(matches!(refused(&mut driven, start(2, Some(50), SourceSelection::All)), TrackerError::UnknownSpan(_)), "AC/PROF-12");
+    assert!(matches!(refused(&mut driven, start(3, Some(1), SourceSelection::All)), TrackerError::ParentClosed(_)), "AC/PROF-13");
+    let unknown = SourceSelection::Sources(vec![SourceId::new(ProviderId(9), 0)]);
+    assert!(matches!(refused(&mut driven, start(4, None, unknown)), TrackerError::UnknownSource(_)), "AC/PROF-14");
+    assert!(matches!(refused(&mut driven, stop(1)), TrackerError::AlreadyClosed(_)), "AC/PROF-15");
+    assert!(matches!(refused(&mut driven, mark(1)), TrackerError::AlreadyClosed(_)), "AC/PROF-15");
+    assert!(matches!(refused(&mut driven, stop(40)), TrackerError::UnknownSpan(_)), "AC/PROF-16");
+    assert!(matches!(refused(&mut driven, mark(4)), TrackerError::AlreadyClosed(_)), "AC/PROF-18: a refused start's id was handed out");
+    assert_eq!(driven.reads_started(GPU), reads, "AC/MEAS-2: no refusal started a read");
+    assert_eq!(driven.state.timelines_latest_cut(), at(2_000), "AC/PROF-11: no refusal placed a cut");
+
+    driven.finish(6_000);
+    assert!(matches!(refused(&mut driven, start(5, None, SourceSelection::All)), TrackerError::Closed), "AC/PROF-17");
+    assert!(driven.effects.len() > effects);
+}
+
+/// AC/PROF-19, AC/PROF-20: the spec's example. P (all) runs A (CPU only)
+/// and B (all): the CPU is claimed by A and B, the GPU by B alone, P by
+/// neither; A's cuts never split the GPU.
+#[test]
+fn each_source_is_claimed_by_the_innermost_running_spans_that_selected_it() {
+    let cpu = SourceId::new(ProviderId(1), 0);
+    let gpu = SourceId::new(ProviderId(1), 1);
+    let mut spans = spans::Spans::new(at(0), vec![cpu, gpu]);
+    let [p, a, b] = [1, 2, 3].map(SpanId::new);
+    spans.add(p, "P".into(), None, SourceSelection::All, vec![cpu, gpu], at(0)).unwrap();
+    spans.add(a, "A".into(), Some(p), SourceSelection::All, vec![cpu], at(0)).unwrap();
+    spans.add(b, "B".into(), Some(p), SourceSelection::All, vec![cpu, gpu], at(0)).unwrap();
+
+    assert_eq!(spans.claimants(&spans.running_on(cpu)), vec![a, b]);
+    assert_eq!(spans.claimants(&spans.running_on(gpu)), vec![b]);
+    assert!(!spans.running_on(gpu).contains(&a), "A has no part in the GPU");
+    assert_eq!(spans.sources_of(&[a]), vec![cpu], "A's cuts split only the CPU");
+    // With no span running on a source, the root claims it.
+    let mut alone = spans::Spans::new(at(0), vec![cpu]);
+    assert_eq!(alone.claimants(&alone.running_on(cpu)), vec![SpanId::ROOT]);
+    alone.add(p, "P".into(), None, SourceSelection::All, vec![gpu], at(0)).unwrap();
+    assert_eq!(alone.claimants(&alone.running_on(cpu)), vec![SpanId::ROOT]);
+}
+
 /// AC/ENG-17
 #[test]
 fn a_command_on_an_unknown_or_closed_span_is_refused() {
