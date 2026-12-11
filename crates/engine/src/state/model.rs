@@ -853,8 +853,16 @@ impl Oracle {
             }
         } else if returned > out.started + TIMEOUT_MS {
             // Returned past its deadline: timed out, as if the deadline had
-            // been handled first (AC/MEAS-98).
+            // been handled first, then this result (AC/MEAS-98): the cuts it
+            // covered and those waiting on it are covered, and a panic still
+            // drops its provider (AC/MEAS-56, AC/MEAS-57).
             feed.raise(out.covers);
+            if let Some(wanted) = feed.wanted.take() {
+                feed.raise(wanted);
+            }
+            if matches!(handed, Handed::Panicked) {
+                feed.exhausted = true;
+            }
             feed.landed = true;
             due.landed.push((provider, all(Kind::TimedOut)));
             self.seen.past_deadline = 1;

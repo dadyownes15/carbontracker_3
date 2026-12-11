@@ -1122,3 +1122,36 @@ fn every_ignored_test_says_why() {
     }
     assert!(bare.is_empty(), "#[ignore] without a reason: {bare:?}");
 }
+
+/// AC/MEAS-98, AC/MEAS-56, AC/MEAS-57: a read back past its deadline is
+/// timed out the same whether the deadline or the read is handled first:
+/// the cuts waiting on it are covered too, and a panic drops its provider.
+#[test]
+fn a_late_read_is_timed_out_the_same_in_either_order() {
+    for panicked in [false, true] {
+        let run = |deadline_first: bool| {
+            let mut driven = Driven::open(Host::default());
+            driven.gpu_read(0, 10.0, 10);
+            driven.start(1, None, 1_000);   // a read starts at 1 s, deadline 3 s
+            driven.stop(1, 2_000);          // waits for a read after 2 s
+            let outcome = if panicked {
+                ReadOutcome::Panicked("boom".to_owned())
+            } else {
+                let mut response = ProviderResponse::new();
+                response.samples(gpu(), vec![Sample::new(at(1_000), 10.0)]);
+                ReadOutcome::Read(Ok(response))
+            };
+            if deadline_first {
+                driven.timeout(3_000);
+            }
+            driven.returned(GPU, outcome, 3_500, 3_600);
+            driven.timeout(3_600);
+            let settled = driven.settled();
+            driven.start(2, None, 4_000);
+            driven.timeout(10_000);
+            (settled, driven.landed(GPU).len(), driven.reads_started(GPU))
+        };
+        assert_eq!(run(false), run(true), "panicked: {panicked}");
+        assert_eq!(run(false).0.len(), 1, "the stop is covered by the time out");
+    }
+}

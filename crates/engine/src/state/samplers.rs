@@ -130,6 +130,18 @@ impl Sampler {
         }
     }
 
+    /// Time out the read that covered up to `covers`: it lands `TimedOut`,
+    /// and every cut it covered, and every cut waiting on it, is covered on
+    /// held values. One path for a deadline handled first and a read back
+    /// past it first, so the order changes nothing (AC/MEAS-56, AC/MEAS-98).
+    fn time_out(&mut self, covers: Timestamp) -> Observed {
+        self.raise(covers);
+        if let Some(wanted) = self.wanted_through.take() {
+            self.raise(wanted);
+        }
+        self.fail_all(Failure::TimedOut)
+    }
+
     fn fail_all(&self, failure: Failure) -> Observed {
         self.config.serves.iter().map(|&source| (source, Observation::Failed(failure.clone()))).collect()
     }
@@ -210,9 +222,15 @@ impl Samplers {
             }
             return None;
         }
-        let outcomes = if result.returned_at > read.started + sampler.config.timeout {
-            sampler.fail_all(Failure::TimedOut)
-        } else {
+        if result.returned_at > read.started + sampler.config.timeout {
+            // Back past its deadline, handled before it: as if the deadline
+            // had been handled first, then this result (AC/MEAS-98).
+            if matches!(result.outcome, ReadOutcome::Panicked(_)) {
+                sampler.exhausted = true;
+            }
+            return Some(Landed { provider: result.provider, outcomes: sampler.time_out(read.covers) });
+        }
+        let outcomes = {
             match result.outcome {
                 ReadOutcome::Read(read) => {
                     let (outcomes, _) = observe(&sampler.config.serves, read);
@@ -259,12 +277,7 @@ impl Samplers {
             }
             read.abandoned = true;
             let covers = read.covers;
-            sampler.raise(covers);
-            // Cuts already waiting on it are covered too, as failed.
-            if let Some(wanted) = sampler.wanted_through.take() {
-                sampler.raise(wanted);
-            }
-            landed.push(Landed { provider, outcomes: sampler.fail_all(Failure::TimedOut) });
+            landed.push(Landed { provider, outcomes: sampler.time_out(covers) });
         }
         landed.sort_by_key(|landed| landed.provider);
         landed
