@@ -345,6 +345,30 @@ async fn a_provider_out_on_an_abandoned_read_is_dropped_when_it_returns() {
     );
 }
 
+/// AC/TST-40, AC/ENG-27, AC/MEAS-56, AC/MEAS-96: a read that hangs holds
+/// `finish()` no longer than its timeout. The specification's bound is
+/// `max(cooldown, timeout) + timeout`, 0.4 s here; the test allows 2 s.
+#[tokio::test]
+async fn a_hung_read_does_not_hold_finish_past_its_timeout() {
+    let (hanging, release) = Test::new(POWER, Behaviour::Answer).blocking();
+    let threads = hanging.threads.clone();
+    let tracker = tracker_with(hanging, Test::new(GRID, Behaviour::Answer), timing_out(Duration::from_millis(200)));
+
+    let began = Instant::now();
+    let span = tracker.start_span("work", None, SourceSelection::All);
+    tracker.stop_span(span, Work::default());
+    tokio::time::timeout(WAIT, tracker.finish())
+        .await
+        .expect("finish returns while the read hangs")
+        .expect("the session finishes");
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(2), "finish waited {took:?} on a hung read");
+    assert!(threads.of("drop").is_empty(), "the provider is still out on its read");
+
+    release.send(()).unwrap();
+    threads.wait_for("drop");
+}
+
 /// AC/ENG-2, AC/MEAS-38
 #[test]
 fn a_zero_timeout_or_a_policy_for_an_unknown_provider_is_refused() {

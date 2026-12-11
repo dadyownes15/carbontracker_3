@@ -5,7 +5,7 @@
 //! records the latest cut placed when it starts, and lands raising the
 //! watermark to it. No requests: a burst of cuts asks for one read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::domain::{Cooldown, Failure, Observation, ProviderError, ProviderId, SourceId, Timestamp};
@@ -76,6 +76,9 @@ struct Sampler {
     wanted_through: Option<Timestamp>,
     /// Never read again: it panicked, or a `Never` provider answered.
     exhausted: bool,
+    /// The sources it has answered with samples, over every read: a `Never`
+    /// provider is exhausted once this holds every source it serves.
+    answered: HashSet<SourceId>,
 }
 
 impl Sampler {
@@ -150,6 +153,7 @@ impl Samplers {
                     watermark: None,
                     wanted_through: None,
                     exhausted: false,
+                    answered: HashSet::new(),
                 };
                 (id, sampler)
             })
@@ -211,9 +215,13 @@ impl Samplers {
         } else {
             match result.outcome {
                 ReadOutcome::Read(read) => {
-                    let (outcomes, complete) = observe(&sampler.config.serves, read);
-                    if complete && sampler.config.cooldown == Cooldown::Never {
-                        sampler.exhausted = true;
+                    let (outcomes, _) = observe(&sampler.config.serves, read);
+                    if sampler.config.cooldown == Cooldown::Never {
+                        // Counted over every read, not this one alone (AC/MEAS-15).
+                        sampler.answered.extend(outcomes.iter().filter_map(|(&source, observation)| {
+                            matches!(observation, Observation::Samples(_)).then_some(source)
+                        }));
+                        sampler.exhausted = sampler.config.serves.iter().all(|source| sampler.answered.contains(source));
                     }
                     outcomes
                 }
@@ -310,4 +318,269 @@ pub(crate) fn observe(serves: &[SourceId], result: Result<ProviderResponse, Prov
         .collect();
     let complete = observations.values().all(|observation| matches!(observation, Observation::Samples(_)));
     (observations, complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Sample;
+
+    const GPU: ProviderId = ProviderId(1);
+
+    /// The GPU's two sources.
+    fn served(slot: u16) -> SourceId {
+        SourceId::new(GPU, slot)
+    }
+
+    /// A source of another provider.
+    fn foreign() -> SourceId {
+        SourceId::new(ProviderId(9), 0)
+    }
+
+    /// `ms` milliseconds after the epoch, on the cuts' clock.
+    fn at(ms: i64) -> Timestamp {
+        chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::milliseconds(ms)
+    }
+
+    fn sample(ms: i64) -> Sample {
+        Sample::new(at(ms), 1.0)
+    }
+
+    fn serves() -> Vec<SourceId> {
+        vec![served(0), served(1)]
+    }
+
+    // ── observe ──────────────────────────────────────────────────────────
+
+    /// AC/ENG-46, AC/MEAS-23, AC/MEAS-59
+    #[test]
+    fn a_source_left_out_is_unanswered_and_a_foreign_one_is_dropped() {
+        let mut response = ProviderResponse::new();
+        response.samples(served(0), vec![sample(0)]).samples(foreign(), vec![sample(0)]);
+
+        let (observed, complete) = observe(&serves(), Ok(response));
+        assert_eq!(
+            observed,
+            HashMap::from([
+                (served(0), Observation::Samples(vec![sample(0)])),
+                (served(1), Observation::Failed(Failure::Unanswered)),
+            ])
+        );
+        assert!(!complete);
+    }
+
+    /// AC/ENG-46, AC/MEAS-22, AC/MEAS-23, AC/MEAS-59
+    #[test]
+    fn a_read_that_fails_as_a_whole_fails_every_served_source() {
+        let error = ProviderError::Unavailable("driver unloaded".to_owned());
+        let (observed, complete) = observe(&serves(), Err(error.clone()));
+        let failed = Observation::Failed(Failure::Provider(error));
+        assert_eq!(observed, HashMap::from([(served(0), failed.clone()), (served(1), failed)]));
+        assert!(!complete);
+    }
+
+    /// AC/MEAS-22, AC/ENG-49
+    #[test]
+    fn a_source_the_provider_failed_fails_alone() {
+        let error = ProviderError::Denied("no root".to_owned());
+        let mut response = ProviderResponse::new();
+        response.samples(served(0), vec![sample(0)]).insert(served(1), Reading::Failed(error.clone()));
+
+        let (observed, complete) = observe(&serves(), Ok(response));
+        assert_eq!(
+            observed,
+            HashMap::from([
+                (served(0), Observation::Samples(vec![sample(0)])),
+                (served(1), Observation::Failed(Failure::Provider(error))),
+            ])
+        );
+        assert!(!complete);
+    }
+
+    /// AC/ENG-47, AC/ENG-48, AC/MEAS-17, AC/MEAS-18: samples are samples;
+    /// unchanged, or samples that are empty, are nothing new.
+    #[test]
+    fn samples_land_as_samples_and_unchanged_or_empty_as_unchanged() {
+        for nothing_new in [Reading::Unchanged, Reading::Samples(Vec::new())] {
+            let mut response = ProviderResponse::new();
+            response.samples(served(0), vec![sample(0), sample(5)]).insert(served(1), nothing_new.clone());
+
+            let (observed, complete) = observe(&serves(), Ok(response));
+            assert_eq!(
+                observed,
+                HashMap::from([
+                    (served(0), Observation::Samples(vec![sample(0), sample(5)])),
+                    (served(1), Observation::Unchanged),
+                ]),
+                "{nothing_new:?}"
+            );
+            assert!(!complete, "{nothing_new:?} answered no samples");
+        }
+    }
+
+    /// AC/MEAS-15, AC/MEAS-59: a read is complete only when every source it
+    /// serves has samples; a foreign entry neither makes nor breaks it.
+    #[test]
+    fn a_read_is_complete_only_when_every_served_source_has_samples() {
+        let mut response = ProviderResponse::new();
+        response.samples(served(0), vec![sample(0)]).samples(foreign(), vec![sample(0)]);
+        assert!(!observe(&serves(), Ok(response.clone())).1, "one source unanswered");
+
+        response.samples(served(1), vec![sample(0)]);
+        let (observed, complete) = observe(&serves(), Ok(response));
+        assert!(complete);
+        assert_eq!(observed.len(), 2, "the foreign entry is dropped");
+    }
+
+    // ── the samplers ─────────────────────────────────────────────────────
+
+    /// One GPU provider serving both sources, read as power.
+    fn samplers(cooldown: Cooldown, timeout: Duration, watchdog: Duration) -> Samplers {
+        let config = SamplerConfig { role: Role::Power, cooldown, timeout, watchdog, serves: serves() };
+        Samplers::new(HashMap::from([(GPU, config)]))
+    }
+
+    /// Drives [Samplers] with `Instant`s `ms` after a base.
+    struct Clock(Instant);
+
+    impl Clock {
+        fn now(&self, ms: u64) -> Instant {
+            self.0 + Duration::from_millis(ms)
+        }
+
+        /// The GPU read returned at `ms`, answering `response`.
+        fn returned(&self, response: Result<ProviderResponse, ProviderError>, ms: u64) -> ReadResult {
+            ReadResult { provider: GPU, returned_at: self.now(ms), outcome: ReadOutcome::Read(response) }
+        }
+    }
+
+    /// Both sources answered with a sample at `ms`.
+    fn complete(ms: i64) -> Result<ProviderResponse, ProviderError> {
+        let mut response = ProviderResponse::new();
+        response.samples(served(0), vec![sample(ms)]).samples(served(1), vec![sample(ms)]);
+        Ok(response)
+    }
+
+    /// Only the first source answered with a sample at `ms`; the second
+    /// had nothing new.
+    fn incomplete(ms: i64) -> Result<ProviderResponse, ProviderError> {
+        let mut response = ProviderResponse::new();
+        response.samples(served(0), vec![sample(ms)]).insert(served(1), Reading::Unchanged);
+        Ok(response)
+    }
+
+    /// AC/MEAS-62: the watchdog waits while a read is out, and reads as
+    /// soon as none is and the period has passed.
+    #[test]
+    fn the_watchdog_waits_for_a_read_out_and_reads_once_it_returns() {
+        let clock = Clock(Instant::now());
+        let mut samplers =
+            samplers(Cooldown::After(Duration::from_millis(500)), Duration::from_secs(5), Duration::from_secs(1));
+        assert_eq!(samplers.start_due(clock.now(0), at(0)), vec![GPU]);
+
+        // Past the watchdog's period, the read is still out: nothing starts,
+        // and the next deadline is the read's timeout, not the watchdog.
+        assert!(samplers.start_due(clock.now(3_000), at(0)).is_empty());
+        assert_eq!(samplers.next_deadline(), Some(clock.now(5_000)));
+
+        assert!(samplers.take_returned(clock.returned(complete(0), 3_000), at(0)).is_some());
+        assert_eq!(samplers.next_deadline(), Some(clock.now(1_000)), "the period passed while it was out");
+        assert_eq!(samplers.start_due(clock.now(3_000), at(0)), vec![GPU], "read at once");
+
+        // A read that returns inside the period waits for it, exactly.
+        assert!(samplers.take_returned(clock.returned(complete(3_000), 3_100), at(0)).is_some());
+        assert!(samplers.start_due(clock.now(3_999), at(0)).is_empty());
+        assert_eq!(samplers.start_due(clock.now(4_000), at(0)), vec![GPU]);
+    }
+
+    /// AC/MEAS-63: ticks missed while nothing woke the samplers are skipped:
+    /// one read, and the next a full period after it.
+    #[test]
+    fn a_missed_watchdog_tick_is_skipped_not_caught_up() {
+        let clock = Clock(Instant::now());
+        let mut samplers = samplers(Cooldown::After(Duration::ZERO), Duration::from_secs(10), Duration::from_secs(1));
+        assert_eq!(samplers.start_due(clock.now(0), at(0)), vec![GPU]);
+        samplers.take_returned(clock.returned(complete(0), 10), at(0));
+
+        // Ticks at 1, 2 and 3 s were missed.
+        assert_eq!(samplers.start_due(clock.now(3_500), at(0)), vec![GPU]);
+        samplers.take_returned(clock.returned(complete(3_500), 3_510), at(0));
+        assert!(samplers.start_due(clock.now(3_510), at(0)).is_empty(), "no catching up");
+        assert_eq!(samplers.next_deadline(), Some(clock.now(4_500)));
+    }
+
+    /// AC/MEAS-15, AC/MEAS-58, AC/MEAS-62, AC/MEAS-65: a `Never` provider
+    /// whose read is incomplete is read again at its watchdog; once a read
+    /// answers every source with samples, it covers everything and is never
+    /// read again.
+    #[test]
+    fn a_never_provider_is_read_at_its_watchdog_until_complete_then_never() {
+        let clock = Clock(Instant::now());
+        let mut samplers = samplers(Cooldown::Never, Duration::from_secs(5), Duration::from_secs(1));
+        assert_eq!(samplers.start_due(clock.now(0), at(0)), vec![GPU]);
+        samplers.take_returned(clock.returned(incomplete(0), 10), at(0));
+        assert!(!samplers.covers(GPU, at(10_000)));
+        assert_eq!(samplers.next_deadline(), Some(clock.now(1_000)));
+        assert!(samplers.start_due(clock.now(999), at(0)).is_empty());
+        assert_eq!(samplers.start_due(clock.now(1_000), at(0)), vec![GPU], "read again at its watchdog");
+
+        samplers.take_returned(clock.returned(complete(1_000), 1_010), at(0));
+        assert!(samplers.covers(GPU, Timestamp::MAX_UTC), "covers every cut");
+        assert_eq!(samplers.next_deadline(), None);
+        samplers.want_through(GPU, at(100_000));
+        assert!(samplers.start_due(clock.now(100_000), at(100_000)).is_empty(), "never read again");
+    }
+
+    /// AC/MEAS-15, AC/MEAS-58, AC/ENG-47, AC/ENG-48: a `Never` provider that
+    /// answered one source with samples, then the other while the first
+    /// had nothing new, has answered every source with samples.
+    #[test]
+    fn a_never_provider_that_answered_every_source_across_reads_is_read_no_more() {
+        let clock = Clock(Instant::now());
+        let mut samplers = samplers(Cooldown::Never, Duration::from_secs(5), Duration::from_secs(1));
+        samplers.start_due(clock.now(0), at(0));
+        samplers.take_returned(clock.returned(incomplete(0), 10), at(0));
+        assert_eq!(samplers.start_due(clock.now(1_000), at(0)), vec![GPU]);
+        let mut response = ProviderResponse::new();
+        response.insert(served(0), Reading::Unchanged).samples(served(1), vec![sample(1_000)]);
+        samplers.take_returned(clock.returned(Ok(response), 1_010), at(0));
+
+        assert!(samplers.covers(GPU, Timestamp::MAX_UTC));
+        assert!(samplers.start_due(clock.now(100_000), at(0)).is_empty());
+    }
+
+    /// AC/MEAS-56: while a read is abandoned, a cut is covered at once and
+    /// starts nothing; its late result is dropped, and reading resumes.
+    #[test]
+    fn an_abandoned_read_covers_cuts_at_once_and_its_late_result_is_dropped() {
+        let clock = Clock(Instant::now());
+        let mut samplers =
+            samplers(Cooldown::After(Duration::from_secs(1)), Duration::from_secs(2), Duration::from_secs(10));
+        assert_eq!(samplers.start_due(clock.now(0), at(0)), vec![GPU]);
+        samplers.want_through(GPU, at(100));
+        assert!(!samplers.covers(GPU, at(100)));
+
+        let landed = samplers.expire_overdue(clock.now(2_000));
+        assert_eq!(landed.len(), 1);
+        let timed_out = Observation::Failed(Failure::TimedOut);
+        assert_eq!(landed[0].outcomes, HashMap::from([(served(0), timed_out.clone()), (served(1), timed_out)]));
+        assert!(samplers.covers(GPU, at(100)), "the cut waiting on it is covered");
+        assert_eq!(samplers.next_deadline(), None, "nothing to wait for while it hangs");
+
+        samplers.want_through(GPU, at(3_000));
+        assert!(samplers.covers(GPU, at(3_000)), "covered at once, on held values");
+        assert!(samplers.start_due(clock.now(3_000), at(3_000)).is_empty(), "no read starts while one is out");
+
+        // The hung read returns: dropped.
+        assert!(samplers.take_returned(clock.returned(complete(0), 5_000), at(3_000)).is_none());
+        assert!(samplers.covers(GPU, at(3_000)));
+
+        // Reading resumes: a later cut asks for a read, which starts at once.
+        samplers.want_through(GPU, at(6_000));
+        assert!(!samplers.covers(GPU, at(6_000)));
+        assert_eq!(samplers.start_due(clock.now(6_000), at(6_000)), vec![GPU]);
+        let landed = samplers.take_returned(clock.returned(complete(6_000), 6_010), at(6_000)).expect("lands");
+        assert!(matches!(landed.outcomes[&served(0)], Observation::Samples(_)));
+        assert!(samplers.covers(GPU, at(6_000)));
+    }
 }

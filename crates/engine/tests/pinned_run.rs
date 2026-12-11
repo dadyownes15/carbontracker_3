@@ -796,8 +796,9 @@ async fn a_cut_off_subscriber_may_subscribe_again_and_gets_no_replay() {
 }
 
 /// AC/ENG-26: once the tracker has stopped, a finish is refused. Two finishes
-/// while finishing are checked on the driver (`tests::engine`), where nothing
-/// races: here the tracker runs on a thread of its own.
+/// while finishing are checked on the shell, driven one input at a time
+/// (`application::runtime::tests`), where nothing races: here the tracker
+/// runs on a thread of its own.
 #[tokio::test]
 async fn a_finish_after_the_tracker_stopped_is_closed() {
     let tracker = pinned();

@@ -14,6 +14,7 @@ use crate::ports::outbound::ProviderResponse;
 
 const GPU: ProviderId = ProviderId(1);
 const GRID: ProviderId = ProviderId(2);
+const CPU: ProviderId = ProviderId(3);
 
 fn gpu() -> SourceId {
     SourceId::new(GPU, 0)
@@ -23,22 +24,33 @@ fn grid() -> SourceId {
     SourceId::new(GRID, 0)
 }
 
+fn cpu() -> SourceId {
+    SourceId::new(CPU, 0)
+}
+
 /// `ms` milliseconds after the epoch, on the cuts' clock.
 fn at(ms: i64) -> Timestamp {
     chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::milliseconds(ms)
 }
 
-/// A GPU read every second, and optionally a grid intensity with a
-/// one-minute cooldown, paired with it.
+/// A GPU read every second; optionally a grid intensity with a one-minute
+/// cooldown, paired with it, and a CPU on a provider of its own, read every
+/// second.
 struct Host {
     with_grid: bool,
+    with_cpu: bool,
     gpu_cooldown: Cooldown,
     timeout: Duration,
 }
 
 impl Default for Host {
     fn default() -> Self {
-        Self { with_grid: false, gpu_cooldown: Cooldown::After(Duration::from_secs(1)), timeout: Duration::from_secs(2) }
+        Self {
+            with_grid: false,
+            with_cpu: false,
+            gpu_cooldown: Cooldown::After(Duration::from_secs(1)),
+            timeout: Duration::from_secs(2),
+        }
     }
 }
 
@@ -92,6 +104,31 @@ impl Driven {
                     timeout: host.timeout,
                     watchdog: Duration::from_secs(60),
                     serves: vec![grid()],
+                },
+            );
+        }
+        if host.with_cpu {
+            descriptions.insert(
+                cpu(),
+                SourceDescription::Power {
+                    device_name: "CPU".to_owned(),
+                    domain: PowerDomain::Cpu,
+                    scope: PowerScope::DeviceTotal,
+                    sample_kind: SampleKind::Instant,
+                    fidelity: Fidelity::Measured,
+                },
+            );
+            if host.with_grid {
+                pairs.insert(cpu(), grid());
+            }
+            samplers.insert(
+                CPU,
+                SamplerConfig {
+                    role: Role::Power,
+                    cooldown: Cooldown::After(Duration::from_secs(1)),
+                    timeout: host.timeout,
+                    watchdog,
+                    serves: vec![cpu()],
                 },
             );
         }
@@ -156,6 +193,36 @@ impl Driven {
         self.returned(GPU, ReadOutcome::Read(Ok(response)), ms, ms);
     }
 
+    /// The CPU read returned at `ms`, drawing `watts` at `sample_ms`.
+    fn cpu_read(&mut self, sample_ms: i64, watts: f64, ms: u64) {
+        let mut response = ProviderResponse::new();
+        response.samples(cpu(), vec![Sample::new(at(sample_ms), watts)]);
+        self.returned(CPU, ReadOutcome::Read(Ok(response)), ms, ms);
+    }
+
+    /// Start span `id` selecting `sources`, at `ms` on both clocks.
+    fn start_on(&mut self, id: usize, parent: Option<usize>, sources: SourceSelection, ms: i64) {
+        let command = TrackerCommand::Start {
+            id: SpanId::new(id),
+            name: format!("span {id}"),
+            parent: parent.map(SpanId::new),
+            sources,
+            at: at(ms),
+        };
+        self.command(command, ms as u64);
+    }
+
+    /// The reports of the spans settled so far, in order.
+    fn reports(&self) -> Vec<&crate::domain::SpanReport> {
+        self.effects
+            .iter()
+            .filter_map(|e| match e {
+                TrackerEffect::SpanSettled(report) => Some(report),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The grid read returned at `ms`, at `intensity` since `sample_ms`.
     fn grid_read(&mut self, sample_ms: i64, intensity: f64, ms: u64) {
         let mut response = ProviderResponse::new();
@@ -217,7 +284,8 @@ impl Driven {
     }
 }
 
-/// AC/MEAS-4, AC/MEAS-37: every provider is read once the session opens.
+/// AC/MEAS-4, AC/MEAS-37, AC/MEAS-3: every provider is read once the
+/// session opens, none waiting for another.
 #[test]
 fn every_provider_is_read_at_once_when_the_session_opens() {
     let driven = Driven::open(Host { with_grid: true, ..Host::default() });
@@ -225,7 +293,7 @@ fn every_provider_is_read_at_once_when_the_session_opens() {
     assert_eq!(driven.reads_started(GRID), 1);
 }
 
-/// AC/MEAS-81, AC/MEAS-100, AC/PROF-32
+/// AC/MEAS-81, AC/MEAS-100, AC/PROF-32, AC/PROF-7
 #[test]
 fn ten_watts_for_ten_seconds_is_billed_once_a_read_after_the_stop_lands() {
     let mut driven = Driven::open(Host::default());
@@ -240,7 +308,7 @@ fn ten_watts_for_ten_seconds_is_billed_once_a_read_after_the_stop_lands() {
     assert_eq!(driven.settled(), vec![(SpanId::new(1), 100.0)]);
 }
 
-/// AC/MEAS-14, AC/MEAS-50, AC/TST-18
+/// AC/MEAS-14, AC/MEAS-50, AC/MEAS-55, AC/PROF-1, AC/TST-18
 #[test]
 fn a_burst_of_cuts_inside_one_cooldown_costs_one_read() {
     let mut driven = Driven::open(Host::default());
@@ -259,7 +327,8 @@ fn a_burst_of_cuts_inside_one_cooldown_costs_one_read() {
     assert_eq!(driven.settled().len(), 10);
 }
 
-/// AC/MEAS-100: a read whose samples reach past later cuts covers them too.
+/// AC/MEAS-100, AC/MEAS-99: a read whose samples reach past later cuts
+/// covers them too.
 #[test]
 fn a_slow_read_whose_samples_reach_past_later_cuts_costs_no_extra_read() {
     let mut driven = Driven::open(Host::default());
@@ -475,7 +544,8 @@ fn a_cut_stamped_before_the_latest_is_moved_up_to_it() {
     assert_eq!(marked, Some(at(1_000)));
 }
 
-/// AC/PROF-33
+/// AC/PROF-33, AC/ENG-8: stopping the parent stops its child, which
+/// settles first.
 #[test]
 fn a_child_settles_before_its_parent() {
     let mut driven = Driven::open(Host::default());
@@ -589,7 +659,7 @@ fn a_session_too_short_to_cut_names_its_sources_at_zero() {
     assert_eq!(driven.settled(), vec![(SpanId::new(1), 0.0)]);
 }
 
-/// AC/ENG-29, AC/MEAS-88: a long run holds only the root and recent samples.
+/// AC/ENG-29, AC/ENG-34, AC/MEAS-88: a long run holds only the root and recent samples.
 #[test]
 fn settled_spans_and_samples_no_segment_needs_are_forgotten() {
     let mut driven = Driven::open(Host::default());
@@ -606,7 +676,7 @@ fn settled_spans_and_samples_no_segment_needs_are_forgotten() {
     assert!(ledger_entries <= 3, "only the root's ledger: {ledger_entries} entries");
 }
 
-/// AC/MEAS-61
+/// AC/MEAS-61, AC/MEAS-64
 #[test]
 fn the_watchdog_reads_a_provider_nothing_else_has() {
     let mut driven = Driven::open(Host::default());
@@ -616,7 +686,8 @@ fn the_watchdog_reads_a_provider_nothing_else_has() {
     assert_eq!(driven.reads_started(GPU), 2);
 }
 
-/// AC/PROF-11..AC/PROF-18, AC/MEAS-2: each refusal in the table, and none
+/// AC/PROF-11, AC/PROF-12, AC/PROF-13, AC/PROF-14, AC/PROF-15, AC/PROF-16,
+/// AC/PROF-17, AC/PROF-18, AC/ENG-5, AC/ENG-6, AC/MEAS-2: each refusal in the table, and none
 /// places a cut or starts a read.
 #[test]
 fn every_refused_command_places_no_cut_and_starts_no_read() {
@@ -707,7 +778,7 @@ fn a_command_on_an_unknown_or_closed_span_is_refused() {
     assert!(matches!(refusals[..], [TrackerError::UnknownSpan(_), TrackerError::AlreadyClosed(_)]));
 }
 
-/// AC/MEAS-70
+/// AC/MEAS-70, AC/ENG-10, AC/ENG-49, AC/MEAS-17
 #[test]
 fn a_sample_that_breaks_its_kind_fails_its_source() {
     let mut driven = Driven::open(Host::default());
@@ -718,4 +789,336 @@ fn a_sample_that_breaks_its_kind_fails_its_source() {
         driven.landed(GPU)[0][&gpu()],
         Observation::Failed(Failure::Provider(ProviderError::Invalid(_)))
     ));
+}
+
+/// AC/MEAS-66: a watchdog read ends no segment; it adds samples inside one,
+/// so the segment is integrated over the curve, not between its ends.
+#[test]
+fn a_watchdog_read_ends_no_segment_and_shapes_the_curve() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 0);
+    driven.timeout(10_000);
+    driven.gpu_read(10_000, 20.0, 10_010);
+    assert!(driven.settled().is_empty(), "no segment ended at the watchdog read");
+    driven.stop(1, 20_000);
+    driven.gpu_read(20_000, 20.0, 20_010);
+    // 0–10 s from 10 W to 20 W, then 20 W: 150 J + 200 J.
+    assert_eq!(driven.settled(), vec![(SpanId::new(1), 350.0)]);
+}
+
+/// AC/MEAS-84, AC/MEAS-65: with no span, the watchdog still reads, the store
+/// holds every sample since the last cut, and the finish accounts them.
+#[test]
+fn a_source_no_span_cuts_is_accounted_at_the_finish() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.timeout(10_000);
+    driven.gpu_read(10_000, 10.0, 10_010);
+    driven.timeout(20_000);
+    driven.gpu_read(20_000, 10.0, 20_010);
+    assert!(driven.state.held().1 >= 3, "every sample since the opening cut is held");
+    driven.finish(25_000);
+    driven.gpu_read(25_000, 10.0, 25_010);
+    let report = driven.session_ended().expect("ended");
+    assert_eq!(report.total.energy.get(), 250.0);
+    assert_eq!(report.unclaimed.energy.get(), 250.0);
+}
+
+/// AC/MEAS-89, AC/MEAS-21, AC/MEAS-28: a stop's read that brings no sample
+/// (nothing new, a failure, a source left out) is accounted alike: the last
+/// value is held past it, and a later sample never revisits the segment.
+#[test]
+fn every_read_without_samples_is_accounted_on_the_held_value() {
+    type Outcome = fn() -> ReadOutcome;
+    let outcomes: [(&str, Outcome); 3] = [
+        ("unchanged", || {
+            let mut response = ProviderResponse::new();
+            response.insert(gpu(), crate::ports::outbound::Reading::Unchanged);
+            ReadOutcome::Read(Ok(response))
+        }),
+        ("failed", || ReadOutcome::Read(Err(ProviderError::Unavailable("gone".to_owned())))),
+        ("left out", || ReadOutcome::Read(Ok(ProviderResponse::new()))),
+    ];
+    for (name, outcome) in outcomes {
+        let mut driven = Driven::open(Host::default());
+        driven.gpu_read(0, 10.0, 10);
+        driven.start(1, None, 1_000);
+        driven.gpu_read(1_000, 10.0, 1_010);
+        driven.stop(1, 11_000);
+        driven.returned(GPU, outcome(), 11_010, 11_010);
+        assert_eq!(driven.settled(), vec![(SpanId::new(1), 100.0)], "{name}");
+        driven.start(2, None, 12_000);
+        driven.gpu_read(12_000, 30.0, 12_010);
+        assert_eq!(driven.settled().len(), 1, "{name}: span 1 is never revisited");
+    }
+}
+
+/// AC/ENG-27, AC/MEAS-54: a finish while the read ahead of it hangs ends at
+/// that read's timeout; one that waits on a cooldown ends within
+/// `max(cooldown, timeout) + timeout`.
+#[test]
+fn a_finish_waits_no_longer_than_its_reads_can_take() {
+    let mut hung = Driven::open(Host::default());
+    hung.start(1, None, 100);
+    hung.finish(500);
+    assert_eq!(hung.state.poll_timeout(), Some(hung.now(2_000)));
+    hung.timeout(2_000);
+    assert!(hung.session_ended().is_some(), "ended at the hung read's timeout");
+
+    let mut cooling = Driven::open(Host::default());
+    cooling.gpu_read(0, 10.0, 10);
+    cooling.start(1, None, 100);
+    cooling.finish(500);
+    let next = cooling.state.poll_timeout().expect("a read is due");
+    assert_eq!(next, cooling.now(1_000), "the cooldown counts from the opening read's start");
+    cooling.timeout(1_000);
+    cooling.gpu_read(1_000, 10.0, 1_010);
+    assert!(cooling.session_ended().is_some());
+    assert!(next <= cooling.now(500 + 2_000 + 2_000));
+}
+
+/// AC/ENG-26: a second finish while finishing changes nothing; the session
+/// ends once.
+#[test]
+fn a_second_finish_while_finishing_changes_nothing() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    driven.finish(2_000);
+    let effects = driven.effects.len();
+    driven.finish(2_500);
+    assert_eq!(driven.effects.len(), effects, "nothing new");
+    driven.gpu_read(2_000, 10.0, 2_010);
+    let ended = driven.effects.iter().filter(|e| matches!(e, TrackerEffect::SessionEnded(_))).count();
+    assert_eq!(ended, 1);
+    assert_eq!(driven.session_ended().unwrap().duration, Duration::from_secs(2));
+}
+
+/// AC/ENG-23, AC/PROF-10, AC/ENG-6, AC/PROF-13: an id never handed out is
+/// answered `UnknownSpan` at once, the root among them; a span closed and
+/// forgotten is still known to have closed.
+#[test]
+fn a_forgotten_span_is_still_known_to_have_closed() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.query(1, Query::SpanReport { span: SpanId::new(99), at: at(0) });
+    assert!(matches!(driven.answer(1), Some(Err(TrackerError::UnknownSpan(_)))), "answered at once");
+    driven.stop(0, 100);
+    assert!(matches!(
+        driven.effects.last(),
+        Some(TrackerEffect::CommandRefused { error: TrackerError::UnknownSpan(_), .. })
+    ), "AC/PROF-10: the root cannot be named");
+
+    driven.start(1, None, 1_000);
+    driven.stop(1, 2_000);
+    driven.gpu_read(2_000, 10.0, 2_010);
+    assert_eq!(driven.settled().len(), 1, "settled and forgotten");
+    driven.query(2, Query::SpanReport { span: SpanId::new(1), at: at(3_000) });
+    assert!(matches!(driven.answer(2), Some(Err(TrackerError::AlreadyClosed(_)))));
+    driven.mark(1, 3_000);
+    driven.start(2, Some(1), 3_000);
+    let refusals: Vec<&TrackerError> = driven
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            TrackerEffect::CommandRefused { error, .. } => Some(error),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        refusals[..],
+        [TrackerError::UnknownSpan(_), TrackerError::AlreadyClosed(_), TrackerError::ParentClosed(_)]
+    ), "{refusals:?}");
+}
+
+/// AC/PROF-5: a span that selects nothing here cuts nothing and asks no
+/// provider; it settles at zero, warning `NoSelectedSources`.
+#[test]
+fn a_span_that_selects_nothing_here_asks_no_provider() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    let reads = driven.reads_started(GPU);
+    driven.start_on(1, None, SourceSelection::Domains(vec![PowerDomain::Ane]), 1_000);
+    driven.stop(1, 2_000);
+    assert_eq!(driven.reads_started(GPU), reads);
+    let [report] = driven.reports()[..] else { panic!("settled at once") };
+    assert_eq!(report.total.energy.get(), 0.0);
+    assert!(report.warnings.contains(&crate::domain::ReportWarning::NoSelectedSources));
+}
+
+/// AC/PROF-35: `SessionStats` waits for the segments that ended by its time.
+#[test]
+fn session_stats_wait_for_what_ended_by_their_time() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    driven.gpu_read(1_000, 10.0, 1_010);
+    driven.stop(1, 11_000);
+    driven.query(7, Query::SessionStats { at: at(11_000) });
+    assert!(driven.answer(7).is_none(), "the stop's segment is not accounted yet");
+    driven.gpu_read(11_000, 10.0, 11_010);
+    let Some(Ok(QueryAnswer::Session(report))) = driven.answer(7) else { panic!("answered") };
+    assert_eq!(report.claimed.energy.get(), 100.0);
+    assert_eq!(report.total.energy.get(), 110.0);
+}
+
+/// AC/PROF-40, AC/ENG-19: an open span's duration runs to the query's
+/// time; a query far ahead answers with what is accounted now.
+#[test]
+fn an_open_span_s_report_runs_to_the_query_s_time() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    driven.query(1, Query::SpanReport { span: SpanId::new(1), at: at(30_000) });
+    driven.query(2, Query::SpanReport { span: SpanId::new(1), at: at(3_600_000) });
+    let Some(Ok(QueryAnswer::Span(soon))) = driven.answer(1) else { panic!("answered at once") };
+    let Some(Ok(QueryAnswer::Span(later))) = driven.answer(2) else { panic!("answered at once") };
+    assert_eq!(soon.duration, Duration::from_secs(29));
+    assert_eq!(later.total.energy.get(), soon.total.energy.get(), "nothing more is accounted");
+}
+
+/// AC/ENG-31, AC/PROF-41, AC/PROF-43: sample counts are recorded as each
+/// segment is accounted, so they survive the samples being dropped.
+#[test]
+fn a_span_counts_its_samples_after_they_are_dropped() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 0);
+    for k in 1..=9 {
+        driven.mark(1, k * 1_000);
+        driven.gpu_read(k * 1_000, 10.0, k as u64 * 1_000 + 10);
+    }
+    assert!(driven.state.held().1 <= 4, "older samples dropped");
+    driven.query(1, Query::SpanReport { span: SpanId::new(1), at: at(9_000) });
+    let Some(Ok(QueryAnswer::Span(report))) = driven.answer(1) else { panic!("answered") };
+    assert!(report.samples[&gpu()] >= 9, "{:?}", report.samples);
+    assert!(!report.warnings.iter().any(|w| matches!(w, crate::domain::ReportWarning::ThinCoverage { .. })));
+}
+
+/// AC/PROF-49: an intensity read that lands current covers the spans after
+/// it for its cooldown; a failed one counts for nothing, so the span warns
+/// `HeldIntensity`.
+#[test]
+fn a_failed_intensity_read_leaves_the_intensity_held() {
+    for (failed, held) in [(false, false), (true, true)] {
+        let mut driven = Driven::open(Host { with_grid: true, ..Host::default() });
+        driven.gpu_read(0, 10.0, 10);
+        if failed {
+            driven.returned(GRID, ReadOutcome::Read(Err(ProviderError::Unavailable("down".to_owned()))), 20, 20);
+        } else {
+            driven.grid_read(0, 100.0, 20);
+        }
+        driven.start(1, None, 30_000);
+        driven.stop(1, 40_000);
+        driven.timeout(40_000);
+        driven.gpu_read(40_000, 10.0, 40_010);
+        let [report] = driven.reports()[..] else { panic!("settled") };
+        let warned = report.warnings.iter().any(|w| matches!(w, crate::domain::ReportWarning::HeldIntensity { .. }));
+        assert_eq!(warned, held, "failed: {failed}: {:?}", report.warnings);
+    }
+}
+
+/// AC/ENG-4: starts may arrive out of id order; both open and settle.
+#[test]
+fn starts_arriving_out_of_order_both_open_and_settle() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(6, None, 1_000);
+    driven.start(5, None, 1_000);
+    driven.stop(5, 2_000);
+    driven.stop(6, 2_000);
+    driven.gpu_read(2_000, 10.0, 2_010);
+    let mut settled: Vec<SpanId> = driven.settled().into_iter().map(|(id, _)| id).collect();
+    settled.sort();
+    assert_eq!(settled, vec![SpanId::new(5), SpanId::new(6)]);
+}
+
+/// AC/ENG-11, AC/ENG-12, AC/ENG-13: each cut is announced with what it
+/// carries: the name, parent, selection and time; the work reported.
+#[test]
+fn each_cut_is_announced_with_what_it_carries() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    let gpu_only = SourceSelection::Domains(vec![PowerDomain::Gpu]);
+    driven.start_on(2, Some(1), gpu_only.clone(), 2_000);
+    let steps = Work::of("steps", 3.0);
+    driven.command(TrackerCommand::Mark { id: SpanId::new(2), work: steps.clone(), at: at(3_000) }, 3_000);
+    driven.command(TrackerCommand::Stop { id: SpanId::new(2), work: steps.clone(), at: at(4_000) }, 4_000);
+    let announced: Vec<&TrackerEffect> = driven
+        .effects
+        .iter()
+        .filter(|e| matches!(e, TrackerEffect::SpanStarted { .. } | TrackerEffect::Marked { .. } | TrackerEffect::SpanStopped { .. }))
+        .collect();
+    assert!(matches!(
+        announced[1],
+        TrackerEffect::SpanStarted { span, name, parent: Some(parent), selection, at: when }
+            if *span == SpanId::new(2) && name == "span 2" && *parent == SpanId::new(1) && *selection == gpu_only && *when == at(2_000)
+    ), "{:?}", announced[1]);
+    assert!(matches!(announced[2], TrackerEffect::Marked { work, at: when, .. } if *work == steps && *when == at(3_000)));
+    assert!(matches!(announced[3], TrackerEffect::SpanStopped { work, at: when, .. } if *work == steps && *when == at(4_000)));
+}
+
+/// AC/PROF-32, AC/TST-17: a CPU-only span never waits on a GPU read; a span
+/// over both waits for both.
+#[test]
+fn a_span_waits_only_for_the_providers_of_the_sources_it_selected() {
+    let mut driven = Driven::open(Host { with_cpu: true, ..Host::default() });
+    driven.gpu_read(0, 10.0, 10);
+    driven.cpu_read(0, 5.0, 10);
+    driven.start(1, None, 1_000);
+    driven.start_on(2, Some(1), SourceSelection::Domains(vec![PowerDomain::Cpu]), 1_000);
+    driven.gpu_read(1_000, 10.0, 1_010);
+    driven.cpu_read(1_000, 5.0, 1_010);
+    driven.stop(2, 11_000);
+    driven.cpu_read(11_000, 5.0, 11_010);
+    assert_eq!(driven.settled(), vec![(SpanId::new(2), 50.0)], "no GPU read landed");
+    driven.stop(1, 12_000);
+    driven.cpu_read(12_000, 5.0, 12_010);
+    assert_eq!(driven.settled().len(), 1, "the parent waits for the GPU");
+    driven.gpu_read(12_000, 10.0, 12_010);
+    // The parent: 5 J of CPU after its child, and 110 J of GPU; with the
+    // child, 165 J.
+    assert_eq!(driven.settled()[1], (SpanId::new(1), 165.0));
+}
+
+/// AC/MEAS-90, AC/TST-24: a held value is not revisited, so the ledgers do
+/// not sum to what a later sample shows was drawn. The accepted trade-off,
+/// kept as a test that fails.
+#[test]
+#[ignore = "known: a segment accounted on a held value is never revisited (AC/MEAS-90)"]
+fn ledgers_sum_to_what_the_samples_later_imply() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 0);
+    driven.stop(1, 10_000);
+    let mut unchanged = ProviderResponse::new();
+    unchanged.insert(gpu(), crate::ports::outbound::Reading::Unchanged);
+    driven.returned(GPU, ReadOutcome::Read(Ok(unchanged)), 10_010, 10_010);
+    driven.timeout(20_000);
+    driven.gpu_read(20_000, 30.0, 20_010);
+    // The draw rose linearly from 10 W to 30 W over 0–20 s: 150 J by 10 s.
+    assert_eq!(driven.settled(), vec![(SpanId::new(1), 150.0)]);
+}
+
+/// AC/TST-23: a test kept failing on purpose says why on its attribute.
+#[test]
+fn every_ignored_test_says_why() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/");
+    let mut bare = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(root).join("src"), std::path::PathBuf::from(root).join("tests")];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (line, content) in text.lines().enumerate() {
+                if content.trim() == concat!("#[", "ignore]") {
+                    bare.push(format!("{}:{}", path.display(), line + 1));
+                }
+            }
+        }
+    }
+    assert!(bare.is_empty(), "#[ignore] without a reason: {bare:?}");
 }
