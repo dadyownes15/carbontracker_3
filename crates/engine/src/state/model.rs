@@ -1522,18 +1522,16 @@ impl Driven {
                     self.host.needs(seg.source).into_iter().find(|&provider| !covers(provider))
                 };
                 let ended_by = |seg: &Seg| seg.to <= asked.at && self.trace.active(seg).contains(&asked.span);
-                let early = (self.trace.segs.iter())
-                    .filter(|seg| ended_by(seg) && seg.placed <= asked.input)
-                    .find_map(|seg| Some((seg, may_be_accounted(seg)?)));
+                // Every segment ending by its time, whenever it was cut.
+                let early = (self.trace.segs.iter()).filter(|seg| ended_by(seg)).find_map(|seg| Some((seg, may_be_accounted(seg)?)));
                 if let Some((seg, provider)) = early {
-                    if self.trace.segs.iter().any(|seg| ended_by(seg) && seg.placed > asked.input && may_be_accounted(seg).is_none()) {
-                        self.seen.query_hastened = 1;
-                    } else {
-                        panic!(
-                            "AC/PROF-34, AC/PROF-35: {id:?} as of {} µs answered at {now} ms before {provider:?} reached the cut at {} µs on {:?}",
-                            asked.at, seg.to, seg.source
-                        );
-                    }
+                    panic!(
+                        "AC/PROF-34, AC/PROF-35: {id:?} as of {} µs answered at {now} ms before {provider:?} reached the cut at {} µs on {:?}",
+                        asked.at, seg.to, seg.source
+                    );
+                }
+                if self.trace.segs.iter().any(|seg| ended_by(seg) && seg.placed > asked.input) {
+                    self.seen.query_cut_after = 1;
                 }
             }
             _ => panic!("AC/PROF-34, AC/PROF-35: {id:?} on {:?} answered {answer:?}", asked.span),
@@ -1818,19 +1816,9 @@ impl Driven {
 
         for asked in trace.queries.iter().filter(|asked| !asked.refused) {
             let (answered, answer) = asked.answered.as_ref().expect("every query answered");
-            // What ended by its time, cut before it was asked (AC/PROF-34).
-            let waits_on = |bill: &Billed| {
-                bill.to <= asked.at && bill.placed <= asked.input && bill.active.contains(&asked.span)
-            };
-            // Known: a segment cut after the query, ending by its time and
-            // accounted by its answer, counts towards it (see
-            // `a_cut_placed_after_a_query_never_hastens_it`).
-            if bills.iter().any(|bill| {
-                bill.to <= asked.at && bill.placed > asked.input && bill.active.contains(&asked.span) && bill.accounted <= *answered
-            }) {
-                self.seen.query_hastened = 1;
-                continue;
-            }
+            // Everything that ended by its time, whenever it was cut, and no
+            // more: the last of those to be accounted answers it (AC/PROF-34).
+            let waits_on = |bill: &Billed| bill.to <= asked.at && bill.active.contains(&asked.span) && bill.placed <= *answered;
             let due = bills.iter().filter(|bill| waits_on(bill)).map(|bill| bill.accounted).fold(asked.input, usize::max);
             assert_eq!(
                 *answered,
@@ -2506,7 +2494,7 @@ struct Seen {
     descendant_sources: usize,
     /// A query a segment cut after it may have answered early: the known
     /// defect, not checked.
-    query_hastened: usize,
+    query_cut_after: usize,
 }
 
 impl Seen {
@@ -2532,7 +2520,7 @@ impl Seen {
         self.refused_descendant += other.refused_descendant;
         self.shadowed += other.shadowed;
         self.descendant_sources += other.descendant_sources;
-        self.query_hastened += other.query_hastened;
+        self.query_cut_after += other.query_cut_after;
     }
 }
 
@@ -2586,12 +2574,10 @@ fn the_generated_sessions_exercise_every_case_that_matters() {
 }
 
 /// AC/PROF-34, AC/PROF-35, AC/TST-37: found by the model suite. A query
-/// waits for the segments that ended by its time when it was asked; a cut
-/// placed after it, moved up to its time and covered at once, counts as one
-/// of them, so the query is answered before the segment it waits on is
-/// accounted.
+/// waits for every segment that ended by its time, whenever it was cut: a
+/// cut placed after it, moved up to its time and covered at once, does not
+/// answer it while an earlier segment still waits.
 #[test]
-#[ignore = "known: a cut placed after a query, at its time, counts towards it and answers it early"]
 fn a_cut_placed_after_a_query_never_hastens_it() {
     let power = |cooldown_ms| PowerProvider {
         cooldown_ms,

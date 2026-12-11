@@ -58,12 +58,16 @@ pub(crate) enum TrackerEffect {
 }
 
 /// A query waiting for the segments it covers to be accounted.
+/// A query on `span` as of `at` waits for `segment`: it ended by `at` with
+/// `span` running, whenever it was cut (AC/PROF-34, AC/PROF-35).
+fn waits_on(segment: &Segment, span: SpanId, at: Timestamp) -> bool {
+    segment.to <= at && segment.active.contains(&span)
+}
+
 struct WaitingQuery {
     id: QueryId,
     span: SpanId,
     at: Timestamp,
-    /// Segments with `span` active that ended at or before `at`, not yet accounted.
-    remaining: usize,
 }
 
 enum Lifecycle {
@@ -162,11 +166,10 @@ impl TrackerState {
             }
             Query::SessionStats { at } => (SpanId::ROOT, at),
         };
-        let remaining = self.segments.iter().filter(|s| s.to <= at && s.active.contains(&span)).count();
-        if remaining == 0 {
-            self.answer(id, span, at);
+        if self.segments.iter().any(|segment| waits_on(segment, span, at)) {
+            self.queries.push(WaitingQuery { id, span, at });
         } else {
-            self.queries.push(WaitingQuery { id, span, at, remaining });
+            self.answer(id, span, at);
         }
     }
 
@@ -379,33 +382,29 @@ impl TrackerState {
         if covered.is_empty() {
             return;
         }
-        for segment in covered {
-            let billed = bill(&self.catalog, &self.sample_store, &segment, self.pue);
-            let counts = count_samples(&self.catalog, &self.sample_store, &segment);
+        for (index, segment) in covered.iter().enumerate() {
+            let billed = bill(&self.catalog, &self.sample_store, segment, self.pue);
+            let counts = count_samples(&self.catalog, &self.sample_store, segment);
             let spans = &self.spans;
             self.ledgers.credit(segment.source, &billed, &counts, &segment.active, |id| spans.ancestors(id).collect());
-            self.count_down_queries(&segment);
+            self.answer_queries_with_nothing_left(&covered[index + 1..]);
             let ready = self.spans.remove_unaccounted(&segment.active);
             self.settle(ready);
         }
         self.sample_store.delete_before_each(&self.needed_from_each());
     }
 
-    /// One fewer segment for each waiting query `segment` counts for;
-    /// answer those left with none.
-    fn count_down_queries(&mut self, segment: &Segment) {
-        let mut answered = Vec::new();
-        for query in &mut self.queries {
-            if segment.to <= query.at && segment.active.contains(&query.span) {
-                query.remaining -= 1;
-                if query.remaining == 0 {
-                    answered.push((query.id, query.span, query.at));
-                }
-            }
-        }
-        self.queries.retain(|query| query.remaining > 0);
-        for (id, span, at) in answered {
-            self.answer(id, span, at);
+    /// Answer every waiting query with no segment of its span ending by its
+    /// time left to account: none waiting, and none of `not_yet_credited`.
+    /// Checked, not counted, so a segment cut after the query, at a time
+    /// before it, is waited for too (AC/PROF-34).
+    fn answer_queries_with_nothing_left(&mut self, not_yet_credited: &[Segment]) {
+        let (done, waiting): (Vec<WaitingQuery>, Vec<WaitingQuery>) = std::mem::take(&mut self.queries)
+            .into_iter()
+            .partition(|query| !self.segments.iter().chain(not_yet_credited).any(|s| waits_on(s, query.span, query.at)));
+        self.queries = waiting;
+        for query in done {
+            self.answer(query.id, query.span, query.at);
         }
     }
 
