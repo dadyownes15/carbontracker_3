@@ -12,8 +12,7 @@ pip install --no-index --find-links https://github.com/dadyownes15/carbontracker
 ```
 
 This gives you two interfaces: a Python API and a command-line interface
-(CLI).
-
+(CLI). See [Compatibility](#compatibility) for supported platforms.
 
 ## Tracking your first script
 
@@ -272,6 +271,7 @@ csv_text = r.csv()           # one row per run, as CSV
 filtering by project and saving CSV files.
 
 ## Compatibility
+
 | | Supported |
 |---|---|
 | Python | 3.9 or later |
@@ -279,6 +279,7 @@ filtering by project and saving CSV files.
 | macOS (Apple silicon) | Supported |
 | macOS (Intel, x86-64) | Not supported |
 | Windows | Not supported |
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
