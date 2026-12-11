@@ -333,6 +333,44 @@ fn a_panicking_provider_is_never_read_again_and_covers_every_later_cut() {
     assert_eq!(driven.reads_started(GPU), 1);
 }
 
+/// AC/MEAS-57, AC/MEAS-56: a hung read that panics after its timeout
+/// still exhausts its provider, which went with the panic: later cuts are
+/// covered at once, and nothing reads it again.
+#[test]
+fn a_read_that_panics_after_its_timeout_exhausts_its_provider() {
+    let mut driven = Driven::open(Host::default());
+    driven.timeout(2_000);
+    assert_eq!(driven.landed(GPU)[0][&gpu()], Observation::Failed(Failure::TimedOut));
+
+    driven.returned(GPU, ReadOutcome::Panicked("boom".to_owned()), 5_000, 5_000);
+    assert_eq!(driven.landed(GPU).len(), 1, "it already landed timed out: nothing more is announced");
+    driven.start(1, None, 6_000);
+    driven.stop(1, 7_000);
+    assert_eq!(driven.settled().len(), 1, "covered at once");
+    driven.timeout(60_000);
+    assert_eq!(driven.reads_started(GPU), 1, "never read again, not even by the watchdog");
+}
+
+/// AC/MEAS-57, AC/MEAS-14, AC/TST-37: kept from the QuickCheck suite's
+/// counterexample `retired-provider-cuts`. A provider panics mid-session;
+/// two cuts at one instant after it start no read of it.
+#[test]
+fn cuts_after_a_mid_session_panic_start_no_read() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    driven.gpu_read(1_000, 10.0, 1_010);
+    driven.stop(1, 2_000);
+    driven.returned(GPU, ReadOutcome::Panicked("boom".to_owned()), 2_010, 2_010);
+    let reads = driven.reads_started(GPU);
+    driven.start(2, None, 4_340);
+    driven.stop(2, 4_340);
+    driven.finish(4_340);
+    assert_eq!(driven.reads_started(GPU), reads, "no read of the dead provider");
+    assert_eq!(driven.settled().len(), 2);
+    assert!(driven.session_ended().is_some(), "every cut covered at once");
+}
+
 /// AC/MEAS-15, AC/MEAS-58
 #[test]
 fn a_never_provider_is_read_until_it_answers_then_covers_everything() {

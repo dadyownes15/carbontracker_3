@@ -194,11 +194,16 @@ impl Samplers {
     }
 
     /// Take a read that came back, as of `latest_cut`. Returns what it
-    /// observed, or `None` for an abandoned read, whose result is dropped.
+    /// observed, or `None` for an abandoned read: it already landed timed
+    /// out, so its result is dropped. One that panicked still exhausts its
+    /// provider, which went with the panic (AC/MEAS-57).
     pub(crate) fn take_returned(&mut self, result: ReadResult, latest_cut: Timestamp) -> Option<Landed> {
         let sampler = self.samplers.get_mut(&result.provider)?;
         let read = sampler.in_flight.take()?;
         if read.abandoned {
+            if matches!(result.outcome, ReadOutcome::Panicked(_)) {
+                sampler.exhausted = true;
+            }
             return None;
         }
         let outcomes = if result.returned_at > read.started + sampler.config.timeout {

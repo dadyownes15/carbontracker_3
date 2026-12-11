@@ -30,7 +30,7 @@ pub(crate) const UNIT: IntensityUnit = IntensityUnit::GramsCo2;
 /// NESO publishes every half-hour.
 const NESO_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 /// How long a request made from a read may wait on the service.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// The forecast endpoints reach 48 hours.
 const FORECAST_REACH: Duration = Duration::from_secs(48 * 60 * 60);
 /// NESO's region ids: 1 to 14 the distribution regions, 15 to 17 England,

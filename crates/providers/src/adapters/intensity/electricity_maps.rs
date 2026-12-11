@@ -21,7 +21,7 @@ use carbontracker::{Fidelity, GridLocation, IntensityUnit, SourceDescription, Ti
 /// API's request allowance for nothing.
 const ELECTRICITY_MAPS_COOLDOWN: Duration = Duration::from_secs(60);
 /// How long a request made from a read may wait on the service.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const ELECTRICITY_MAPS_URL: &str = "https://api.electricitymaps.com/v3";
 /// The environment variable that replaces [ELECTRICITY_MAPS_URL].
 pub const URL_VARIABLE: &str = "CARBONTRACKER_EM_URL";
