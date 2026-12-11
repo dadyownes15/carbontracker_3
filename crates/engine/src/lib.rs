@@ -7,12 +7,7 @@ mod domain;
 mod ports;
 mod sources;
 mod start;
-#[allow(dead_code, unused_imports)] // No caller until the shell switches to it.
 mod state;
-
-/// The pure replay the QuickCheck suite drives; see `quickcheck/`.
-#[cfg(feature = "replay")]
-pub mod replay;
 
 #[cfg(test)]
 mod tests;

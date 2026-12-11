@@ -251,6 +251,7 @@ impl Spans {
     }
 
     /// How many spans are held, the root included.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.spans.len()
     }

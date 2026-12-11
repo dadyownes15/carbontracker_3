@@ -6,8 +6,9 @@ use crate::domain::timeline::Segment;
 use crate::domain::{SourceId, SpanId, Timestamp};
 
 /// A cut stamped less than this after the latest cut is placed at it
-/// (AC/PROF-53).
-pub(crate) const JOIN_WITHIN: chrono::TimeDelta = chrono::TimeDelta::milliseconds(1);
+/// (AC/PROF-53). Zero, so no cut is joined, until joining is settled: at
+/// 1 ms a run shorter than that was joined to the opening cut whole.
+pub(crate) const JOIN_WITHIN: chrono::TimeDelta = chrono::TimeDelta::zero();
 
 /// Where each power source's segment in progress starts, and the latest cut.
 pub(crate) struct Timelines {

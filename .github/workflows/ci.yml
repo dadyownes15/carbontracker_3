@@ -35,7 +35,7 @@ jobs:
       - run: make lint
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
-      # Includes the counterexamples QuickCheck found, replayed without GHC.
+      # Includes generated sessions through the tracker state.
       - run: make test
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}

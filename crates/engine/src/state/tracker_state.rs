@@ -1,7 +1,7 @@
 //! [TrackerState]: the spans, the timelines, the samplers and the store, and
 //! the rules that tie them together.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use super::ledgers::Ledgers;
@@ -43,8 +43,9 @@ pub(crate) enum QueryAnswer {
 pub(crate) enum TrackerEffect {
     /// Read this provider.
     StartRead(ProviderId),
-    /// A read landed, or timed out: per source it serves, what became of it.
-    ReadLanded { provider: ProviderId, outcomes: HashMap<SourceId, Observation> },
+    /// A read landed, or timed out: per source its provider serves, what
+    /// became of it. Never empty.
+    ReadLanded { outcomes: HashMap<SourceId, Observation> },
     SpanStarted { span: SpanId, name: String, parent: Option<SpanId>, selection: SourceSelection, at: Timestamp },
     SpanStopped { span: SpanId, work: Work, at: Timestamp },
     Marked { span: SpanId, work: Work, at: Timestamp },
@@ -67,8 +68,10 @@ struct WaitingQuery {
 
 enum Lifecycle {
     Running,
-    /// The finish placed the last cut here.
-    Finishing { at: Timestamp },
+    /// The finish placed the last cut here. `root_settled` once everything
+    /// it cut is accounted; the session ends then, or once every provider's
+    /// opening read has landed if that is later.
+    Finishing { at: Timestamp, root_settled: bool },
     Ended,
 }
 
@@ -85,6 +88,9 @@ pub(crate) struct TrackerState {
     queries: Vec<WaitingQuery>,
     lifecycle: Lifecycle,
     effects: VecDeque<TrackerEffect>,
+    /// Providers whose opening read has not landed. The session does not end
+    /// before it has (AC/MEAS-4).
+    unread_since_open: HashSet<ProviderId>,
 }
 
 impl TrackerState {
@@ -115,6 +121,7 @@ impl TrackerState {
             pue,
             ledgers,
             segments: Vec::new(),
+            unread_since_open: samplers.keys().copied().collect(),
             samplers: Samplers::new(samplers),
             queries: Vec::new(),
             lifecycle: Lifecycle::Running,
@@ -174,7 +181,7 @@ impl TrackerState {
         let every_source = self.spans.span(SpanId::ROOT).expect("the root is held").sources.clone();
         self.cut(&every_source, at);
         let closed = self.spans.close_all(at);
-        self.lifecycle = Lifecycle::Finishing { at };
+        self.lifecycle = Lifecycle::Finishing { at, root_settled: false };
         self.account_covered_segments();
         self.settle(self.spans.ready_among(&closed));
         self.start_due_reads(now);
@@ -218,10 +225,11 @@ impl TrackerState {
         matches!(self.lifecycle, Lifecycle::Ended)
     }
 
-    /// How many spans and samples are held, for the memory tests.
+    /// How many spans, samples and ledger entries are held, for the memory
+    /// tests.
     #[cfg(test)]
-    pub(crate) fn held(&self) -> (usize, usize) {
-        (self.spans.len(), self.sample_store.len())
+    pub(crate) fn held(&self) -> (usize, usize, usize) {
+        (self.spans.len(), self.sample_store.len(), self.ledgers.entries())
     }
 
     // ── commands ─────────────────────────────────────────────────────────
@@ -344,7 +352,10 @@ impl TrackerState {
                 self.sample_store.read(source, landed_at, cooldown);
             }
         }
-        self.effects.push_back(TrackerEffect::ReadLanded { provider, outcomes });
+        self.effects.push_back(TrackerEffect::ReadLanded { outcomes });
+        if self.unread_since_open.remove(&provider) {
+            self.end_session_if_read();
+        }
     }
 
     fn is_covered(&self, segment: &Segment) -> bool {
@@ -397,7 +408,10 @@ impl TrackerState {
     fn settle(&mut self, mut ready: Vec<SpanId>) {
         while let Some(span) = ready.pop() {
             if span == SpanId::ROOT {
-                self.end_session();
+                if let Lifecycle::Finishing { root_settled, .. } = &mut self.lifecycle {
+                    *root_settled = true;
+                }
+                self.end_session_if_read();
                 continue;
             }
             let report = self.report(span, self.timelines.latest_cut());
@@ -407,8 +421,13 @@ impl TrackerState {
         }
     }
 
-    fn end_session(&mut self) {
-        let Lifecycle::Finishing { at } = self.lifecycle else { return };
+    /// End the session if the root has settled and every opening read has
+    /// landed (AC/MEAS-4).
+    fn end_session_if_read(&mut self) {
+        let Lifecycle::Finishing { at, root_settled: true } = self.lifecycle else { return };
+        if !self.unread_since_open.is_empty() {
+            return;
+        }
         let report = self.session_report(at);
         self.effects.push_back(TrackerEffect::SessionEnded(report));
         self.lifecycle = Lifecycle::Ended;
@@ -426,13 +445,19 @@ impl TrackerState {
     fn report(&self, span: SpanId, at: Timestamp) -> SpanReport {
         let record = self.spans.span(span).expect("reported spans are held");
         let ledger = self.ledgers.ledger(span);
+        // Every source the span is billed against, at zero if nothing was:
+        // a run shorter than a joined cut has no segment at all.
+        let mut subtree = ledger.subtree();
+        for &source in &record.sources {
+            subtree.entry(source).or_default();
+        }
         span_report(&ReportInput {
             span,
             name: &record.name,
             selection: &record.selection,
             duration: record.open_for(at),
             own: &ledger.own,
-            subtree: ledger.subtree(),
+            subtree,
             samples: &ledger.samples,
             catalog: &self.catalog,
         })

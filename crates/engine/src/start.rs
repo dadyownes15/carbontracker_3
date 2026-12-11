@@ -2,17 +2,19 @@
 //! meter that reads them and the tracker, on a thread of their own.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::mpsc;
 
 use crate::adapters::inbound::handle::TrackerHandle;
 use crate::adapters::outbound::system_clock::SystemClock;
-use crate::application::runtime::run_tracker;
-use crate::application::tracker::Tracker;
+use crate::adapters::outbound::reads::ProviderReads;
+use crate::application::runtime::{Shell, run_tracker};
 use crate::config::{ConfigError, TrackerConfig};
 use crate::ports::outbound::Clock;
 use crate::application::subscribers::{DEFAULT_CAPACITY, Subscriber, Subscription, subscription};
 use crate::sources::Sources;
+use crate::state::TrackerState;
 
 /// Start a tracker over `sources`, and return its handle. Never probes:
 /// a provider registry made `sources`.
@@ -56,22 +58,25 @@ pub(crate) fn start_with(
     let handle = TrackerHandle::new(sender, Arc::clone(&clock));
 
     // Each provider's cooldown is asked here, on the caller's thread.
-    let (readers, catalog) = sources.split(&config.fetch)?;
+    let (providers, samplers, catalog) = sources.split(&config.fetch, config.readout_interval)?;
+    let shell = Shell::new(config.announce, catalog.report(), subscriber);
     let opened_at = clock.now();
-    let mut tracker = Tracker::new(catalog, config.pue, config.announce, opened_at);
-    if let Some(subscriber) = subscriber {
-        tracker.subscribe(subscriber);
-    }
-    let readout_interval = config.readout_interval;
-    let tracker_clock = Arc::clone(&clock);
+    let pue = config.pue;
     std::thread::Builder::new()
         .name("carbontracker".to_owned())
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
+                // Names the threads reads run on; the tracker keeps its own.
+                .thread_name("carbontracker-read")
                 .enable_all()
                 .build()
                 .expect("the tracker's runtime starts");
-            runtime.block_on(run_tracker(tracker, readers, receiver, readout_interval, tracker_clock, opened_at));
+            runtime.block_on(async move {
+                let state = TrackerState::open(catalog, samplers, pue, opened_at, Instant::now());
+                run_tracker(state, ProviderReads::new(providers), receiver, shell).await;
+            });
+            // A read still hung is abandoned, not waited for.
+            runtime.shutdown_background();
         })
         .expect("the tracker thread starts");
 

@@ -209,7 +209,8 @@ impl Driven {
                     self.last_start.insert(provider, self.now);
                     self.out.push((provider, self.now));
                 }
-                TrackerEffect::ReadLanded { provider, outcomes } => {
+                TrackerEffect::ReadLanded { outcomes } => {
+                    let provider = outcomes.keys().next().expect("a read lands for every source it serves").provider();
                     if outcomes.values().any(|o| matches!(o, Observation::Failed(Failure::TimedOut))) {
                         self.timed_out.insert(provider);
                         self.seen.timed_out = 1;

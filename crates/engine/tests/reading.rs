@@ -1,7 +1,7 @@
 //! How the engine reads its providers on real threads, through the public
 //! API: reads that hang, panic or return out of order, on worker threads of
-//! their own. What depends only on timing (policies, cooldowns, the watchdog,
-//! how long a finish waits) is checked exactly in the crate's `tests::engine`;
+//! their own. What depends only on timing (coverage, cooldowns, the watchdog,
+//! how long a finish waits) is checked exactly on the tracker state;
 //! the bounds here leave seconds of slack, so a busy host cannot break them.
 
 use std::collections::BTreeMap;
@@ -236,7 +236,7 @@ async fn observed(events: &mut Subscription) -> BTreeMap<SourceId, Vec<Observati
 #[tokio::test]
 async fn a_read_that_hangs_delays_nothing_else() {
     // Waiting on the hung read would take at least the timeout, 5 s; the
-    // bounds below are 1 s. What happens at the timeout is `tests::engine`'s.
+    // bounds below are 1 s. What happens at the timeout is the core's.
     let (hanging, release) = Test::new(POWER, Behaviour::Answer).blocking();
     let (tracker, mut events) = subscribed(hanging, Test::new(GRID, Behaviour::Answer), config());
     let bound = Duration::from_secs(1);
@@ -284,14 +284,10 @@ async fn a_panicking_provider_is_retired_alone() {
     let observed = observed(&mut events).await;
     let power = &observed[&source(POWER)];
     let panicked = Observation::Failed(Failure::Panicked("the driver exploded".to_owned()));
-    // Requests out when the read panicked fail with it; later ones are retired.
-    assert!(!power.is_empty());
-    assert!(
-        power.iter().all(|o| *o == panicked || *o == Observation::Failed(Failure::Retired)),
-        "{power:?}"
-    );
-    // The grid skips, so a request that finds its read still out on a slow
-    // host is `Skipped`. Nothing of the panic reaches it.
+    // The read that panicked lands with it; the provider is never read again,
+    // so nothing later is announced for it (AC/MEAS-103).
+    assert_eq!(power, &vec![panicked]);
+    // Nothing of the panic reaches the other provider.
     let grid = &observed[&source(GRID)];
     assert!(grid.iter().any(|o| matches!(o, Observation::Samples(_))), "the grid was read: {grid:?}");
     assert!(
@@ -414,7 +410,7 @@ async fn dropping_every_handle_ends_the_session_with_no_report() {
 
 /// AC/MEAS-96
 #[tokio::test]
-async fn under_queue_a_failed_read_answers_its_request() {
+async fn a_failed_read_covers_its_cuts_and_is_not_retried() {
     let failing = Test::new(POWER, Behaviour::Fail);
     let reads = Arc::clone(&failing.reads);
     let mut sources = Sources::new();
@@ -428,11 +424,11 @@ async fn under_queue_a_failed_read_answers_its_request() {
     tracker.stop_span(span, Work::default());
     let began = Instant::now();
     tracker.finish().await.expect("the session finishes");
-    // A retried request would hold finish for its retry window.
+    // A retried read would hold finish for its retry window.
     assert!(began.elapsed() < Duration::from_secs(1), "nothing waited on a failed read: {:?}", began.elapsed());
 
-    // The opening cut, the start, the stop and the finish each send at most one.
-    assert!(reads.load(Ordering::SeqCst) <= 4, "no request was sent again: {} reads", reads.load(Ordering::SeqCst));
+    // The opening cut, the start, the stop and the finish each start at most one.
+    assert!(reads.load(Ordering::SeqCst) <= 4, "no read was retried: {} reads", reads.load(Ordering::SeqCst));
     let power = &observed(&mut events).await[&source(POWER)];
     assert!(power.iter().all(|o| matches!(o, Observation::Failed(Failure::Provider(_)))), "{power:?}");
 }

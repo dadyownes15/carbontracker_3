@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use super::{ReportWarning, SpanReport, sum};
 use crate::domain::accounting::Usage;
-use crate::domain::session::Session;
 use crate::domain::source::{SourceDescription, independent_sources};
-use crate::domain::{SourceId, SpanId, Timestamp};
+use crate::domain::SourceId;
 
 /// Covers only the sources the session measured, never the whole machine.
 #[derive(Debug, Clone)]
@@ -31,16 +30,6 @@ pub struct SessionReport {
     pub warnings: Vec<ReportWarning>,
 }
 
-impl Session {
-    /// The whole session as of `at`, over the segments accounted so far.
-    pub fn session_report(&self, at: Timestamp) -> SessionReport {
-        // The root is billed whatever no span claimed.
-        let root = self.report_for(SpanId::ROOT, self.timeline().root(), at);
-        // Everything billed under the root, forgotten spans included.
-        session_report(root, &self.descendants(SpanId::ROOT))
-    }
-}
-
 /// The session's report, from the root's report and what was billed under
 /// the root, per source.
 pub(crate) fn session_report(root: SpanReport, claimed_per_source: &HashMap<SourceId, Usage>) -> SessionReport {
@@ -61,15 +50,10 @@ pub(crate) fn session_report(root: SpanReport, claimed_per_source: &HashMap<Sour
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::report::{ReportInput, span_report};
     use crate::domain::{
-        Fidelity, PowerDomain, PowerScope, PowerUsageEffectiveness, ProviderId, ReadoutId, Sample,
-        SampleKind, SampleStore, SourceCatalog, SourceSelection,
+        Fidelity, Joules, PowerDomain, PowerScope, ProviderId, SampleKind, SourceCatalog, SourceSelection, SpanId,
     };
-
-    /// `secs` seconds after the epoch.
-    fn t(secs: i64) -> Timestamp {
-        chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(secs)
-    }
 
     fn cpu() -> SourceId {
         SourceId::new(ProviderId(1), 0)
@@ -79,8 +63,13 @@ mod tests {
         SourceId::new(ProviderId(1), 1)
     }
 
-    /// [cpu] and [gpu], read linearly, with no intensity series.
-    fn catalog() -> SourceCatalog {
+    fn joules(joules: f64) -> Usage {
+        Usage { energy: Joules::new(joules).unwrap(), emissions: None }
+    }
+
+    /// AC/ENG-21, AC/PROF-52
+    #[test]
+    fn what_was_measured_splits_into_claimed_and_unclaimed() {
         let power = |domain| SourceDescription::Power {
             device_name: format!("{domain:?}"),
             domain,
@@ -88,49 +77,22 @@ mod tests {
             sample_kind: SampleKind::Instant,
             fidelity: Fidelity::Stated,
         };
-        SourceCatalog {
-            descriptions: HashMap::from([
-                (cpu(), power(PowerDomain::Cpu)),
-                (gpu(), power(PowerDomain::Gpu)),
-            ]),
+        let catalog = SourceCatalog {
+            descriptions: HashMap::from([(cpu(), power(PowerDomain::Cpu)), (gpu(), power(PowerDomain::Gpu))]),
             ..SourceCatalog::default()
-        }
-    }
-
-    /// Empty, with one appending series per source in `catalog`.
-    fn sample_store(catalog: &SourceCatalog) -> SampleStore {
-        SampleStore::new_from_source(&catalog.descriptions, 64)
-            .expect("the keys of a map are distinct")
-    }
-
-    /// AC/ENG-21, AC/PROF-52
-    #[test]
-    fn what_was_measured_splits_into_claimed_and_unclaimed() {
-        let catalog = catalog();
-        let mut sample_store = sample_store(&catalog);
-        for (source, watts) in [(cpu(), 4.0), (gpu(), 10.0)] {
-            sample_store
-                .store(
-                    source,
-                    [0, 5, 10].map(|s| Sample::new(t(s), watts)).to_vec(),
-                )
-                .unwrap();
-        }
-        let mut session = Session::new(catalog, PowerUsageEffectiveness::default(), t(0));
-
-        let cpu_only = SourceSelection::Domains(vec![PowerDomain::Cpu]);
-        let span = session
-            .start_next("work".into(), None, cpu_only, t(5), ReadoutId(1))
-            .unwrap();
-        session.stop(span, t(10), ReadoutId(2)).unwrap();
-        session.finish(t(10), ReadoutId(3));
-        for readout in 0..=3 {
-            session.land(ReadoutId(readout), &sample_store);
-        }
-
-        let report = session.session_report(t(10));
-        // 0–5 s: no span running, so 20 J of CPU and 50 J of GPU are unclaimed.
-        // 5–10 s: the span claims its 20 J of CPU; the GPU's 50 J is unclaimed.
+        };
+        // 0–5 s nothing runs; 5–10 s a CPU-only span claims 20 J of CPU.
+        let root = span_report(&ReportInput {
+            span: SpanId::ROOT,
+            name: "",
+            selection: &SourceSelection::All,
+            duration: Duration::from_secs(10),
+            own: &HashMap::from([(cpu(), joules(20.0)), (gpu(), joules(100.0))]),
+            subtree: HashMap::from([(cpu(), joules(40.0)), (gpu(), joules(100.0))]),
+            samples: &HashMap::new(),
+            catalog: &catalog,
+        });
+        let report = session_report(root, &HashMap::from([(cpu(), joules(20.0))]));
         assert_eq!(report.total.energy.get(), 140.0);
         assert_eq!(report.claimed.energy.get(), 20.0);
         assert_eq!(report.unclaimed.energy.get(), 120.0);
