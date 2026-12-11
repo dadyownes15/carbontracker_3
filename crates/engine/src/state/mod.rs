@@ -10,6 +10,8 @@ mod timelines;
 mod tracker_state;
 
 #[cfg(test)]
+mod model;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use samplers::{ReadOutcome, ReadResult, Role, SamplerConfig};
