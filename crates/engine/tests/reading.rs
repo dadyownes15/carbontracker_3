@@ -174,7 +174,6 @@ fn config() -> TrackerConfig {
         readout_interval: Duration::from_secs(60),
         fetch: FetchPolicy {
             timeout: TIMEOUT,
-            ..FetchPolicy::default()
         },
         ..TrackerConfig::default()
     }
@@ -182,7 +181,7 @@ fn config() -> TrackerConfig {
 
 /// A config whose reads time out after `timeout`.
 fn timing_out(timeout: Duration) -> TrackerConfig {
-    TrackerConfig { fetch: FetchPolicy { timeout, ..config().fetch }, ..config() }
+    TrackerConfig { fetch: FetchPolicy { timeout }, ..config() }
 }
 
 fn sources_of(power_provider: Test, grid_provider: Test) -> Sources {
@@ -375,7 +374,6 @@ fn a_zero_timeout_or_a_policy_for_an_unknown_provider_is_refused() {
     let zero = TrackerConfig {
         fetch: FetchPolicy {
             timeout: Duration::ZERO,
-            ..FetchPolicy::default()
         },
         ..config()
     };
@@ -387,24 +385,6 @@ fn a_zero_timeout_or_a_policy_for_an_unknown_provider_is_refused() {
     let mut sources = Sources::new();
     sources.add_provider(POWER, Test::new(POWER, Behaviour::Answer), [(source(POWER), power())]).unwrap();
     assert_eq!(start(sources, no_interval).err(), Some(ConfigError::ZeroReadoutInterval));
-
-    let mut unknown = config();
-    unknown
-        .fetch
-        .providers
-        .insert(ProviderId(99), carbontracker::UnreadyActions::SKIP);
-    let mut sources = Sources::new();
-    sources
-        .add_provider(
-            POWER,
-            Test::new(POWER, Behaviour::Answer),
-            [(source(POWER), power())],
-        )
-        .unwrap();
-    assert_eq!(
-        start(sources, unknown).err(),
-        Some(ConfigError::UnknownProvider(ProviderId(99)))
-    );
 }
 
 /// AC/ENG-28
@@ -441,7 +421,7 @@ async fn a_failed_read_covers_its_cuts_and_is_not_retried() {
     sources.add_provider(POWER, failing, [(source(POWER), power())]).unwrap();
     sources.add_provider(GRID, Test::new(GRID, Behaviour::Answer), [(source(GRID), grid())]).unwrap();
     // A timeout no busy host reaches, so every read answers for itself.
-    let config = TrackerConfig { fetch: FetchPolicy { timeout: Duration::from_secs(5), ..config().fetch }, ..config() };
+    let config = TrackerConfig { fetch: FetchPolicy { timeout: Duration::from_secs(5) }, ..config() };
     let (tracker, mut events) = start_subscribed(sources, config).expect("a valid config");
 
     let span = tracker.start_span("work", None, SourceSelection::All);

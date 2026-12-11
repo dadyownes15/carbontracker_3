@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::config::{ConfigError, FetchPolicy};
+use crate::config::FetchPolicy;
 use crate::domain::source::{SourceCatalog, SourceDescription, SourceKind};
 use crate::domain::{Cooldown, ProviderId, SourceId};
 use crate::ports::outbound::Provider;
@@ -99,19 +99,11 @@ impl Sources {
     /// Split into the providers, how each is read under `fetch` with the
     /// watchdog at `readout_interval`, and the [SourceCatalog] that
     /// describes the sources. Asks each provider its cooldown.
-    ///
-    /// # Errors
-    ///
-    /// [ConfigError::UnknownProvider] if `fetch` names a provider these
-    /// sources do not have.
     pub(crate) fn split(
         self,
         fetch: &FetchPolicy,
         readout_interval: Duration,
-    ) -> Result<Split, ConfigError> {
-        if let Some(&unknown) = fetch.providers.keys().find(|id| !self.providers.contains_key(id)) {
-            return Err(ConfigError::UnknownProvider(unknown));
-        }
+    ) -> Split {
         let mut by_provider: HashMap<ProviderId, Vec<SourceId>> = HashMap::new();
         for &source in self.descriptions.keys() {
             by_provider.entry(source.provider()).or_default().push(source);
@@ -137,7 +129,7 @@ impl Sources {
             })
             .collect();
         let catalog = SourceCatalog::pairing_all(self.descriptions, self.intensity);
-        Ok((self.providers, samplers, catalog))
+        (self.providers, samplers, catalog)
     }
 }
 
@@ -200,9 +192,9 @@ mod tests {
             }
             sources.add_provider(id, Cooling(cooldown), served).unwrap();
         }
-        let fetch = FetchPolicy { timeout: Duration::from_secs(3), ..FetchPolicy::default() };
+        let fetch = FetchPolicy { timeout: Duration::from_secs(3) };
 
-        let (_, samplers, _) = sources.split(&fetch, interval).unwrap();
+        let (_, samplers, _) = sources.split(&fetch, interval);
         let expected = [
             (Role::Power, interval),
             (Role::Power, Duration::from_secs(30)),

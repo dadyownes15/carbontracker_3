@@ -58,7 +58,7 @@ pub(crate) fn start_with(
     let handle = TrackerHandle::new(sender, Arc::clone(&clock));
 
     // Each provider's cooldown is asked here, on the caller's thread.
-    let (providers, samplers, catalog) = sources.split(&config.fetch, config.readout_interval)?;
+    let (providers, samplers, catalog) = sources.split(&config.fetch, config.readout_interval);
     let shell = Shell::new(config.announce, catalog.report(), subscriber);
     let opened_at = clock.now();
     let pue = config.pue;

@@ -13,7 +13,7 @@ pub mod work;
 pub use accounting::{PowerUsageEffectiveness, Usage};
 pub(crate) use protocol::{TrackerCommand, TrackerMessage};
 pub use protocol::{Reply, TrackerError, TrackerEvent, TrackerQuery};
-pub use reading::{ActionWhenUnready, Cooldown, Failure, Skip, UnreadyActions};
+pub use reading::{Cooldown, Failure, Skip};
 pub use readout::{Observation, ProviderError, ReadoutId};
 pub use report::{ReportWarning, SessionReport, SpanReport};
 #[cfg(test)]
