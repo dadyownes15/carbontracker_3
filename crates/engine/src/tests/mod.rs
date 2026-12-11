@@ -2,7 +2,3 @@
 //! against answers that follow from how each was generated.
 
 mod sample_store;
-
-mod gate;
-
-mod engine;

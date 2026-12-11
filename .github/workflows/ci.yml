@@ -35,10 +35,14 @@ jobs:
       - run: make lint
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
-      # Includes the counterexamples QuickCheck found, replayed without GHC.
+      # Includes generated sessions through the tracker state.
       - run: make test
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
+      # Many more generated sessions (AC/TST-33), once: the tracker state has
+      # no platform code.
+      - if: matrix.os == 'ubuntu-latest'
+        run: make model
 
   python:
     # Tests the built wheel, not an editable install, so packaging is covered too.

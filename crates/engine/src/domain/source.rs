@@ -492,16 +492,6 @@ impl SourceCatalog {
             .collect()
     }
 
-
-    /// The sources a readout for a cut reads: everything [SourceSelection::All]
-    /// selects, so every power and intensity source.
-    #[cfg(test)]
-    pub fn billable(&self) -> Vec<SourceId> {
-        self.selected(self.descriptions.keys().copied(), &SourceSelection::All)
-            .into_keys()
-            .collect()
-    }
-
 }
 
 /// The sources the session measures, and which acts as the grid intensity.

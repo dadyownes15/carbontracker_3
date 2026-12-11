@@ -47,35 +47,3 @@ pub enum Failure {
     #[error("the provider was retired after it panicked")]
     Retired,
 }
-
-/// What the engine does with a request to a provider that is unready.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionWhenUnready {
-    /// Answer at once, without reading: `Skipped(Cooldown)` or `Skipped(Busy)`.
-    Skip,
-    /// Queue the request, unless one is queued already, and answer it with
-    /// the read that starts once the provider is ready.
-    Queue,
-}
-
-/// What a provider does while unready.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnreadyActions {
-    /// When the provider is inside its cooldown.
-    pub on_cooldown: ActionWhenUnready,
-    /// When the provider is out on a read.
-    pub on_busy: ActionWhenUnready,
-}
-
-impl UnreadyActions {
-    /// Queue whenever unready: what a power provider does by default.
-    pub const QUEUE: Self = Self {
-        on_cooldown: ActionWhenUnready::Queue,
-        on_busy: ActionWhenUnready::Queue,
-    };
-    /// Skip whenever unready: what the intensity's provider does by default.
-    pub const SKIP: Self = Self {
-        on_cooldown: ActionWhenUnready::Skip,
-        on_busy: ActionWhenUnready::Skip,
-    };
-}

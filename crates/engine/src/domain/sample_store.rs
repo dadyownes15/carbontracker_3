@@ -689,6 +689,22 @@ mod tests {
         assert_eq!(sample_store.samples_within(cpu(), &interval(1, 11)), 0);
     }
 
+    /// AC/MEAS-75: a `Total` is read once it has two samples; with one it
+    /// answers nothing, where an `Instant` with one holds it.
+    #[test]
+    fn a_total_with_one_sample_answers_nothing() {
+        let mut store = counter_store();
+        store.store(cpu(), vec![Sample::new(t(5), 100.0)]).unwrap();
+        assert_eq!(store.energy(cpu(), &interval(1, 11)), None);
+
+        store.store(cpu(), vec![Sample::new(t(10), 150.0)]).unwrap();
+        assert_eq!(store.energy(cpu(), &interval(5, 10)).unwrap().get(), 50.0, "two can be read");
+
+        let mut instant = sample_store(&catalog());
+        instant.store(cpu(), vec![Sample::new(t(5), 10.0)]).unwrap();
+        assert_eq!(instant.energy(cpu(), &interval(1, 11)).unwrap().get(), 100.0, "an Instant reads with one");
+    }
+
     /// AC/ENG-51, AC/MEAS-71, AC/MEAS-74
     #[test]
     fn sampled_power_reads_as_a_line_and_holds_its_edge_values_past_the_ends() {

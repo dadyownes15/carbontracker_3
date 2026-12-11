@@ -2,12 +2,16 @@
 //! measures. A provider registry creates it; [start](crate::start) runs on it.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use crate::adapters::outbound::readers::Reader;
-use crate::config::{ConfigError, FetchPolicy};
+use crate::config::FetchPolicy;
 use crate::domain::source::{SourceCatalog, SourceDescription, SourceKind};
-use crate::domain::{ProviderId, SourceId, UnreadyActions};
+use crate::domain::{Cooldown, ProviderId, SourceId};
 use crate::ports::outbound::Provider;
+use crate::state::{Role, SamplerConfig};
+
+/// [Sources::split]: the providers, how each is read, and the catalog.
+pub(crate) type Split = (HashMap<ProviderId, Box<dyn Provider>>, HashMap<ProviderId, SamplerConfig>, SourceCatalog);
 
 /// Every provider a tracker reads, and what each of their sources measures.
 ///
@@ -92,52 +96,122 @@ impl Sources {
         Ok(())
     }
 
-    /// Split into a [Reader] per provider, read under `fetch`, and the
-    /// [SourceCatalog] that describes the sources. Asks each provider its
-    /// cooldown.
-    ///
-    /// # Errors
-    ///
-    /// [ConfigError::UnknownProvider] if `fetch` names a provider these
-    /// sources do not have.
+    /// Split into the providers, how each is read under `fetch` with the
+    /// watchdog at `readout_interval`, and the [SourceCatalog] that
+    /// describes the sources. Asks each provider its cooldown.
     pub(crate) fn split(
         self,
         fetch: &FetchPolicy,
-    ) -> Result<(HashMap<ProviderId, Reader>, SourceCatalog), ConfigError> {
-        if let Some(&unknown) = fetch
-            .providers
-            .keys()
-            .find(|id| !self.providers.contains_key(id))
-        {
-            return Err(ConfigError::UnknownProvider(unknown));
-        }
+        readout_interval: Duration,
+    ) -> Split {
         let mut by_provider: HashMap<ProviderId, Vec<SourceId>> = HashMap::new();
         for &source in self.descriptions.keys() {
-            by_provider
-                .entry(source.provider())
-                .or_default()
-                .push(source);
+            by_provider.entry(source.provider()).or_default().push(source);
         }
-
-        let readers = self
+        let samplers = self
             .providers
-            .into_iter()
-            .map(|(id, provider)| {
-                let serves = by_provider.remove(&id).unwrap_or_default();
-                // A provider serves one kind: power queues, the intensity skips.
-                let serves_intensity = serves
-                    .iter()
-                    .any(|source| self.descriptions[source].kind() == SourceKind::Intensity);
-                let default = if serves_intensity {
-                    UnreadyActions::SKIP
+            .iter()
+            .map(|(&id, provider)| {
+                let mut serves = by_provider.remove(&id).unwrap_or_default();
+                serves.sort();
+                // A provider serves one kind: power waits, the intensity holds.
+                let role = if serves.iter().any(|source| self.descriptions[source].kind() == SourceKind::Intensity) {
+                    Role::Intensity
                 } else {
-                    UnreadyActions::QUEUE
+                    Role::Power
                 };
-                let policy = fetch.providers.get(&id).copied().unwrap_or(default);
-                (id, Reader::new(provider, serves, policy, fetch.timeout))
+                let cooldown = provider.cooldown();
+                let watchdog = match cooldown {
+                    Cooldown::After(cooldown) => readout_interval.max(cooldown),
+                    Cooldown::Never => readout_interval,
+                };
+                (id, SamplerConfig { role, cooldown, timeout: fetch.timeout, watchdog, serves })
             })
             .collect();
         let catalog = SourceCatalog::pairing_all(self.descriptions, self.intensity);
-        Ok((readers, catalog))
+        (self.providers, samplers, catalog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Fidelity, GridLocation, IntensityUnit, PowerDomain, PowerScope, ProviderError, SampleKind};
+    use crate::ports::outbound::ProviderResponse;
+
+    /// A provider that is never read here, with a cooldown.
+    struct Cooling(Cooldown);
+
+    impl Provider for Cooling {
+        fn read(&mut self) -> Result<ProviderResponse, ProviderError> {
+            Ok(ProviderResponse::new())
+        }
+
+        fn cooldown(&self) -> Cooldown {
+            self.0
+        }
+    }
+
+    fn power() -> SourceDescription {
+        SourceDescription::Power {
+            device_name: "cpu".to_owned(),
+            domain: PowerDomain::Cpu,
+            scope: PowerScope::DeviceTotal,
+            sample_kind: SampleKind::Instant,
+            fidelity: Fidelity::Stated,
+        }
+    }
+
+    fn grid() -> SourceDescription {
+        SourceDescription::Intensity {
+            location: Some(GridLocation::Global),
+            fidelity: Fidelity::Stated,
+            unit: IntensityUnit::GramsCo2eq,
+        }
+    }
+
+    /// AC/ENG-45, AC/MEAS-61, AC/MEAS-65, AC/MEAS-67: each provider's watchdog
+    /// is `max(readout_interval, cooldown)`, the readout interval for a
+    /// `Never` one; an intensity provider holds, every other waits.
+    #[test]
+    fn split_sets_each_providers_watchdog_and_role() {
+        let interval = Duration::from_secs(10);
+        let providers = [
+            (ProviderId(1), Cooldown::After(Duration::from_millis(100)), power()),
+            (ProviderId(2), Cooldown::After(Duration::from_secs(30)), power()),
+            (ProviderId(3), Cooldown::Never, power()),
+            (ProviderId(4), Cooldown::After(Duration::from_secs(300)), grid()),
+        ];
+        let mut sources = Sources::new();
+        for (id, cooldown, description) in providers.clone() {
+            // Power providers serve two sources, handed over out of order;
+            // the intensity is one.
+            let mut served = vec![(SourceId::new(id, 0), description.clone())];
+            if description.kind() == SourceKind::Power {
+                served.insert(0, (SourceId::new(id, 1), description));
+            }
+            sources.add_provider(id, Cooling(cooldown), served).unwrap();
+        }
+        let fetch = FetchPolicy { timeout: Duration::from_secs(3) };
+
+        let (_, samplers, _) = sources.split(&fetch, interval);
+        let expected = [
+            (Role::Power, interval),
+            (Role::Power, Duration::from_secs(30)),
+            (Role::Power, interval),
+            (Role::Intensity, Duration::from_secs(300)),
+        ];
+        for ((id, cooldown, description), (role, watchdog)) in providers.into_iter().zip(expected) {
+            let config = &samplers[&id];
+            assert_eq!(config.role, role, "{id:?}");
+            assert_eq!(config.watchdog, watchdog, "{id:?}");
+            assert_eq!(config.cooldown, cooldown, "{id:?}");
+            assert_eq!(config.timeout, fetch.timeout, "{id:?}");
+            let serves = match description.kind() {
+                SourceKind::Power => vec![SourceId::new(id, 0), SourceId::new(id, 1)],
+                SourceKind::Intensity => vec![SourceId::new(id, 0)],
+            };
+            assert_eq!(config.serves, serves, "{id:?}: sorted");
+        }
     }
 }
