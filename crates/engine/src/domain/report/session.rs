@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::{ReportWarning, sum};
+use super::{ReportWarning, SpanReport, sum};
 use crate::domain::accounting::Usage;
 use crate::domain::session::Session;
 use crate::domain::source::{SourceDescription, independent_sources};
@@ -36,22 +36,25 @@ impl Session {
     pub fn session_report(&self, at: Timestamp) -> SessionReport {
         // The root is billed whatever no span claimed.
         let root = self.report_for(SpanId::ROOT, self.timeline().root(), at);
-
         // Everything billed under the root, forgotten spans included.
-        let claimed_per_source = self.descendants(SpanId::ROOT);
-        let claimed = sum(&claimed_per_source, &independent_sources(&root.sources));
+        session_report(root, &self.descendants(SpanId::ROOT))
+    }
+}
 
-        SessionReport {
-            per_source: root.per_source,
-            sources: root.sources,
-            total: root.total,
-            claimed,
-            unclaimed: root.exclusive,
-            intensities: root.intensities,
-            duration: root.duration,
-            samples: root.samples,
-            warnings: root.warnings,
-        }
+/// The session's report, from the root's report and what was billed under
+/// the root, per source.
+pub(crate) fn session_report(root: SpanReport, claimed_per_source: &HashMap<SourceId, Usage>) -> SessionReport {
+    let claimed = sum(claimed_per_source, &independent_sources(&root.sources));
+    SessionReport {
+        per_source: root.per_source,
+        sources: root.sources,
+        total: root.total,
+        claimed,
+        unclaimed: root.exclusive,
+        intensities: root.intensities,
+        duration: root.duration,
+        samples: root.samples,
+        warnings: root.warnings,
     }
 }
 

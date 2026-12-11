@@ -8,7 +8,7 @@ use crate::domain::accounting::Usage;
 use crate::domain::session::Session;
 use crate::domain::source::{SourceDescription, SourceSelection, independent_sources};
 use crate::domain::timeline::Span;
-use crate::domain::{Fidelity, SourceId, SpanId, Timestamp, TrackerError};
+use crate::domain::{Fidelity, SourceCatalog, SourceId, SpanId, Timestamp, TrackerError};
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -51,58 +51,84 @@ impl Session {
 
     /// [Session::span_report] without the lookup, so the root can be reported too.
     pub(super) fn report_for(&self, span: SpanId, record: &Span, at: Timestamp) -> SpanReport {
-        let catalog = self.catalog();
-
-        let exclusive_per_source = self.ledger(span);
-        let mut per_source = self.subtree(span);
-
-        // Selected at query time, so spans over the same interval can bill
-        // different sources.
-        let selection = record.selection.clone();
-        let sources = catalog.selected(per_source.keys().copied(), &selection);
-        per_source.retain(|id, _| sources.contains_key(id));
-
-        let counted = independent_sources(&sources);
-        let total = sum(&per_source, &counted);
-        let exclusive = sum(&exclusive_per_source, &counted);
-
-        let selected = catalog.selected(catalog.descriptions.keys().copied(), &selection);
-        let intensities = catalog.intensities_of(selected.into_keys());
-        let counts = self.samples(span);
-        let count = |id: &SourceId| counts.get(id).copied().unwrap_or(0);
-        let samples: HashMap<SourceId, usize> = sources.keys().map(|id| (*id, count(id))).collect();
-        let intensity_samples: HashMap<SourceId, usize> = intensities.keys().map(|id| (*id, count(id))).collect();
-
-        let mut estimated: Vec<SourceId> = counted
-            .iter()
-            .filter_map(|id| sources.get_key_value(id))
-            .chain(intensities.iter())
-            .filter(|(_, description)| description.fidelity().needs_caveat())
-            .map(|(id, _)| *id)
-            .collect();
-        estimated.sort();
-        let coverage = Coverage {
-            sources: &sources,
-            per_source: &per_source,
-            samples: &samples,
-            intensities: &intensities,
-            intensity_samples: &intensity_samples,
-        };
-        let warnings = span_warnings(&selection, &coverage, estimated);
-
-        SpanReport {
-            span_id: span,
-            span_name: record.name.clone(),
-            per_source,
-            sources,
-            total,
-            exclusive,
-            intensities,
+        span_report(&ReportInput {
+            span,
+            name: &record.name,
+            selection: &record.selection,
             duration: record.open_for(at),
-            samples,
-            warnings,
-            selection,
-        }
+            own: &self.ledger(span),
+            subtree: self.subtree(span),
+            samples: &self.samples(span),
+            catalog: self.catalog(),
+        })
+    }
+}
+
+/// Everything a span's report is built from.
+pub(crate) struct ReportInput<'a> {
+    pub span: SpanId,
+    pub name: &'a str,
+    pub selection: &'a SourceSelection,
+    pub duration: Duration,
+    /// What the span was billed itself, per source.
+    pub own: &'a HashMap<SourceId, Usage>,
+    /// What it and its descendants were billed, per source.
+    pub subtree: HashMap<SourceId, Usage>,
+    /// Per source, the samples it had in the segments it was active in.
+    pub samples: &'a HashMap<SourceId, usize>,
+    pub catalog: &'a SourceCatalog,
+}
+
+/// A span's report: a function of what it was billed and the catalog.
+pub(crate) fn span_report(input: &ReportInput) -> SpanReport {
+    let catalog = input.catalog;
+    let mut per_source = input.subtree.clone();
+
+    // Selected at query time, so spans over the same interval can bill
+    // different sources.
+    let selection = input.selection.clone();
+    let sources = catalog.selected(per_source.keys().copied(), &selection);
+    per_source.retain(|id, _| sources.contains_key(id));
+
+    let counted = independent_sources(&sources);
+    let total = sum(&per_source, &counted);
+    let exclusive = sum(input.own, &counted);
+
+    let selected = catalog.selected(catalog.descriptions.keys().copied(), &selection);
+    let intensities = catalog.intensities_of(selected.into_keys());
+    let count = |id: &SourceId| input.samples.get(id).copied().unwrap_or(0);
+    let samples: HashMap<SourceId, usize> = sources.keys().map(|id| (*id, count(id))).collect();
+    let intensity_samples: HashMap<SourceId, usize> = intensities.keys().map(|id| (*id, count(id))).collect();
+
+    let mut estimated: Vec<SourceId> = counted
+        .iter()
+        .filter_map(|id| sources.get_key_value(id))
+        .chain(intensities.iter())
+        .filter(|(_, description)| description.fidelity().needs_caveat())
+        .map(|(id, _)| *id)
+        .collect();
+    estimated.sort();
+    let coverage = Coverage {
+        sources: &sources,
+        per_source: &per_source,
+        samples: &samples,
+        intensities: &intensities,
+        intensity_samples: &intensity_samples,
+    };
+    let warnings = span_warnings(&selection, &coverage, estimated);
+
+    SpanReport {
+        span_id: input.span,
+        span_name: input.name.to_owned(),
+        per_source,
+        sources,
+        total,
+        exclusive,
+        intensities,
+        duration: input.duration,
+        samples,
+        warnings,
+        selection,
     }
 }
 
