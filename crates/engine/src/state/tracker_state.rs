@@ -246,7 +246,7 @@ impl TrackerState {
             self.spans.note_handed_out(id);
             return self.refuse(id, error);
         }
-        let at = self.timelines.place(at);
+        let at = self.timelines.place_start(at);
         self.cut(&sources, at);
         self.spans.add(id, name.clone(), parent, selection.clone(), sources, at).expect("the parent was checked");
         self.ledgers.open_ledger(id);

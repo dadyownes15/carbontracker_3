@@ -733,7 +733,7 @@ async fn reports_and_events_serialize_to_json() {
     );
 }
 
-/// AC/ENG-7, AC/PROF-6
+/// AC/ENG-7, AC/PROF-6, AC/PROF-53
 #[tokio::test]
 async fn a_cut_is_stamped_when_called_not_when_the_tracker_handles_it() {
     let tracker = pinned();
@@ -758,7 +758,9 @@ async fn a_cut_is_stamped_when_called_not_when_the_tracker_handles_it() {
     })
     .await
     .expect("the start is announced");
-    assert!(before <= at && at <= after, "stamped at {at}, called between {before} and {after}");
+    // A start within a millisecond of the last mark joins it (AC/PROF-53).
+    let joined = before - chrono::TimeDelta::milliseconds(1);
+    assert!(joined <= at && at <= after, "stamped at {at}, called between {before} and {after}");
 }
 
 /// AC/ENG-18

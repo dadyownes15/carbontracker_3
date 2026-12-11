@@ -375,7 +375,6 @@ fn an_intensity_cut_past_its_cooldown_waits_for_the_next_read() {
 
 /// AC/PROF-53
 #[test]
-#[ignore = "joining is off (JOIN_WITHIN is zero) until AC/PROF-53 is settled"]
 fn a_start_within_a_millisecond_of_a_stop_joins_it() {
     let mut driven = Driven::open(Host::default());
     driven.gpu_read(0, 10.0, 10);
@@ -395,6 +394,34 @@ fn a_start_within_a_millisecond_of_a_stop_joins_it() {
         _ => None,
     });
     assert_eq!(started, Some(at(2_000)));
+}
+
+/// AC/PROF-53: only a start is joined. A stop, mark or finish just after
+/// the latest cut is placed where it was stamped, so nothing is cut short.
+#[test]
+fn a_stop_mark_or_finish_just_after_a_cut_is_never_joined() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    let half_ms = |ms: i64| at(ms) + chrono::TimeDelta::microseconds(500);
+    driven.command(TrackerCommand::Mark { id: SpanId::new(1), work: Work::default(), at: half_ms(1_000) }, 1_000);
+    driven.command(TrackerCommand::Stop { id: SpanId::new(1), work: Work::default(), at: half_ms(1_001) }, 1_001);
+    let placed: Vec<Timestamp> = driven
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            TrackerEffect::Marked { at, .. } | TrackerEffect::SpanStopped { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(placed, vec![half_ms(1_000), half_ms(1_001)]);
+
+    driven.state.handle_finish(half_ms(1_002), driven.now(1_002));
+    driven.drain();
+    driven.timeout(2_001);
+    driven.gpu_read(1_003, 10.0, 2_001);
+    let report = driven.session_ended().expect("ended");
+    assert_eq!(report.duration, Duration::from_micros(1_002_500), "the finish was not joined");
 }
 
 /// AC/PROF-6

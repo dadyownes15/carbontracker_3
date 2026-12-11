@@ -5,10 +5,9 @@ use std::collections::HashMap;
 use crate::domain::timeline::Segment;
 use crate::domain::{SourceId, SpanId, Timestamp};
 
-/// A cut stamped less than this after the latest cut is placed at it
-/// (AC/PROF-53). Zero, so no cut is joined, until joining is settled: at
-/// 1 ms a run shorter than that was joined to the opening cut whole.
-pub(crate) const JOIN_WITHIN: chrono::TimeDelta = chrono::TimeDelta::zero();
+/// A start stamped less than this after the latest cut is placed at it
+/// (AC/PROF-53).
+pub(crate) const JOIN_WITHIN: chrono::TimeDelta = chrono::TimeDelta::milliseconds(1);
 
 /// Where each power source's segment in progress starts, and the latest cut.
 pub(crate) struct Timelines {
@@ -22,17 +21,27 @@ impl Timelines {
         Self { since: powers.into_iter().map(|source| (source, opened_at)).collect(), latest_cut: opened_at }
     }
 
-    /// Where a cut stamped `at` is placed: at the latest cut if it is
-    /// earlier than it (AC/PROF-6) or less than [JOIN_WITHIN] after it
-    /// (AC/PROF-53), else where stamped. It becomes the latest cut.
+    /// Where a stop, mark or finish stamped `at` is placed: at the latest
+    /// cut if it is earlier (AC/PROF-6), else where stamped. Never joined, so
+    /// nothing that ran is cut short. It becomes the latest cut.
     pub(crate) fn place(&mut self, at: Timestamp) -> Timestamp {
+        self.latest_cut = self.latest_cut.max(at);
+        self.latest_cut
+    }
+
+    /// Where a start stamped `at` is placed: at the latest cut if it is
+    /// earlier (AC/PROF-6) or less than [JOIN_WITHIN] after it (AC/PROF-53),
+    /// else where stamped. Joining a start to the stop before it leaves no
+    /// sliver between them, and asks for no read of its own.
+    pub(crate) fn place_start(&mut self, at: Timestamp) -> Timestamp {
         if at >= self.latest_cut + JOIN_WITHIN {
             self.latest_cut = at;
         }
         self.latest_cut
     }
 
-    /// Cut `source` at `at`, which [Timelines::place] placed: the stretch
+    /// Cut `source` at `at`, which [Timelines::place] or
+    /// [Timelines::place_start] placed: the stretch
     /// since its last cut, with who ran on it, or `None` if its last cut was
     /// here already.
     pub(crate) fn eject(&mut self, source: SourceId, at: Timestamp, active: Vec<SpanId>, claimants: Vec<SpanId>) -> Option<Segment> {
