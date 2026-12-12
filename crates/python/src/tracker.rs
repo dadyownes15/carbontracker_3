@@ -234,9 +234,11 @@ impl Tracker {
         self.open_span(name, parent, selection, paced)
     }
 
-    /// Report work on an open span. Never waits.
-    fn mark(&self, span: usize, kind: &str, amount: f64) -> PyResult<()> {
-        self.with_run(|run| run.mark(SpanId::new(span), Work::of(kind, amount)))
+    /// Report work on an open span, one kind or several: one mark, so one
+    /// cut, however many. Never waits.
+    fn mark(&self, span: usize, work: Vec<(String, f64)>) -> PyResult<()> {
+        let work: Work = work.into_iter().collect();
+        self.with_run(|run| run.mark(SpanId::new(span), work))
     }
 
     /// Stop a span with the work it did. Never waits.
