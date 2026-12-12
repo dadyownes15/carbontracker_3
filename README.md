@@ -113,6 +113,17 @@ epoch/eval       3  21.5 J  7.16 J  6.19 J  7.96 J  0.000855 g
 epoch            3  82.3 J  27.4 J  18.7 J  33.5 J   0.00328 g
 ```
 
+Code with no handle to its span, such as a decorated function, marks the
+span running here with `tracker.mark`, else the open epoch. A dict reports
+several kinds of work in one mark.
+
+```python
+@tracker.span("step")
+def step(batch):
+    loss = model(batch)
+    tracker.mark({"samples": len(batch), "tokens": count_tokens(batch)})
+```
+
 ### Carbon budget
 
 Predict the whole run's emissions as you go, and stop training before it

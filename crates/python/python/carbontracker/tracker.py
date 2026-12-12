@@ -15,6 +15,7 @@ in 3.0.0: ``stop()`` returns a ``Session`` of plain data, ``with
 CarbonTracker() as tracker:`` stops at the end of the block, spans measure
 any part of your code (``with tracker.span("eval"):`` or
 ``@tracker.span("eval")``), ``@track`` measures a whole function,
+``tracker.mark(...)`` reports work on the span running here,
 ``predict()`` predicts the run at any time, and a few keyword-only
 arguments say where the grid is and what draw to assume.
 """
@@ -34,7 +35,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import _native
 from . import profiler as _profiler
 from .types import Prediction, Session, Source, _prediction, _session
-from .spans import RunningSpan, Span, innermost, untracked
+from .spans import RunningSpan, Span, Work, innermost, untracked, work_pairs
 
 PUE_2023 = 1.58
 """Default PUE: the Uptime Institute 2023 global average."""
@@ -136,6 +137,13 @@ class CarbonTracker:
                 ...
                 span.mark("samples", 64)
             tracker.epoch_end()
+
+        Code with no handle to its span marks the one running here:
+
+            @tracker.span("step")
+            def step(batch):
+                ...
+                tracker.mark("samples", len(batch))
     """
 
     def __init__(
@@ -337,6 +345,38 @@ class CarbonTracker:
         if name == EPOCH:
             raise ValueError(f"{EPOCH!r} is the epochs' span name; choose another")
         return Span(self, name, parent, self._selection(sources))
+
+    def mark(self, kind: Work, amount: float = 1.0) -> None:
+        """New in 3.0.0. Report work on the innermost span running in this
+        thread or task, else on the open epoch, else nowhere; never waits.
+
+        For code with no handle to its span, such as a decorated function or
+        a helper called deep inside a ``with`` block. Takes what
+        ``RunningSpan.mark`` takes: ``mark("samples", 64)``, or several kinds
+        at once, ``mark({"samples": 64, "tokens": 900})``, which is one mark
+        and so one cut. Once tracking has stopped, and in a forked child, it
+        does nothing.
+
+        Example:
+            @tracker.span("step")
+            def step(batch):
+                loss = model(batch)
+                tracker.mark({"samples": len(batch), "tokens": count(batch)})
+        """
+        pairs = work_pairs(kind, amount)  # refused alike, whatever is running
+        if not self._tracking:
+            return
+        span = innermost(self)
+        if span is not None:
+            span.mark(kind, amount)
+        elif self._epoch is not None:
+            self._native.mark(self._epoch, pairs)
+
+    def current_span(self) -> Optional[RunningSpan]:
+        """New in 3.0.0. The innermost span running in this thread or task, the
+        one a new span would nest under and ``mark`` would mark, or ``None``.
+        The open epoch is not a ``RunningSpan``, so it is never returned."""
+        return innermost(self)
 
     def predict(self, epochs: Optional[int] = None) -> Optional[Prediction]:
         """New in 3.0.0. What the whole run is expected to cost, from the epochs
