@@ -18,14 +18,15 @@ use carbontracker_providers::{
     config_file, process_tree, Coordinates, CountryCode, GridConfig, Measure, Pinned, ProbeConfig,
 };
 use carbontracker_run::{
-    check_project, presentation, standard_sinks, LatestForecast, Console, Folder, Layout, Outcome, Predictor, RunConfig,
-    PowerDomain, RunHandle, SourceSelection, SpanId, Verbosity, Work,
+    check_project, presentation, standard_sinks, LatestForecast, Console, EnergyFrom, ExternalAt, Folder, Inputs, IntensityGiven, Tokens,
+    Layout, Measurement, Outcome, Predictor, RunConfig, PowerDomain, RunHandle, SourceSelection, SpanId, Verbosity, Work,
 };
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::convert;
+use crate::estimator::{PyEstimator, Raised};
 use crate::console_writer::PyWriter;
 use crate::profiler::{self, Epochs, Freshness, OpenSpans, Paced, Projected};
 
@@ -47,6 +48,8 @@ pub struct Tracker {
     sources: Vec<(SourceId, SourceDescription)>,
     location: Option<String>,
     started_at: f64,
+    /// An exception a Python estimator raised during the last measurement.
+    raised: Raised,
 }
 
 fn invalid(message: impl ToString) -> PyErr {
@@ -201,6 +204,7 @@ impl Tracker {
             sources,
             location,
             started_at,
+            raised: Raised::default(),
         })
     }
 
@@ -239,6 +243,68 @@ impl Tracker {
     fn mark(&self, span: usize, work: Vec<(String, f64)>) -> PyResult<()> {
         let work: Work = work.into_iter().collect();
         self.with_run(|run| run.mark(SpanId::new(span), work))
+    }
+
+    /// Declare an external source; returns its id. `intensity` is
+    /// `("pinned", g_per_kwh)` or `("zone", zone)`; `estimator` is the
+    /// `(name, version)` of an estimator the run knows, the version `None`
+    /// for its newest; without one, the source takes energy or emissions as
+    /// given, labelled measured when `measured`.
+    #[pyo3(signature = (label, *, intensity=None, estimator=None, measured=false))]
+    fn external_source(
+        &self,
+        label: &str,
+        intensity: Option<(String, Bound<'_, PyAny>)>,
+        estimator: Option<(String, Option<String>)>,
+        measured: bool,
+    ) -> PyResult<u32> {
+        let intensity = intensity.map(external_intensity).transpose()?;
+        self.with_run(|run| {
+            let energy = energy_from(run, estimator, measured)?;
+            run.external_source(label, intensity, energy).map_err(invalid)
+        })?
+    }
+
+    /// Record usage at an external source, given by id or by a label with
+    /// its intensity and energy, billed to `span` or the session. `inputs`
+    /// is `(input_type, fields)`. Never waits.
+    #[pyo3(signature = (source, span=None, *, label=None, intensity=None, estimator=None, measured=false, inputs=None, energy_kwh=None, emissions_g=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn external(
+        &self,
+        source: Option<u32>,
+        span: Option<usize>,
+        label: Option<String>,
+        intensity: Option<(String, Bound<'_, PyAny>)>,
+        estimator: Option<(String, Option<String>)>,
+        measured: bool,
+        inputs: Option<(String, HashMap<String, f64>)>,
+        energy_kwh: Option<f64>,
+        emissions_g: Option<f64>,
+    ) -> PyResult<()> {
+        let intensity = intensity.map(external_intensity).transpose()?;
+        let inputs = inputs.map(external_inputs).transpose()?;
+        self.with_run(|run| {
+            let at = match (source, label) {
+                (Some(id), None) => ExternalAt::Source(id),
+                (None, Some(label)) => ExternalAt::Label { label, intensity, energy: energy_from(run, estimator, measured)? },
+                _ => return Err(invalid("an external measurement names a source or a label")),
+            };
+            let measurement = Measurement { inputs, energy_kwh, emissions_g };
+            run.external(at, span.map(SpanId::new), measurement).map_err(invalid)
+        })??;
+        match self.raised.lock().expect("not poisoned").take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Add a caller's estimator, written in Python, for this run; returns its
+    /// `(name, version)`.
+    fn add_estimator(&self, estimator: Py<PyAny>, name: String, version: String, input_type: &str) -> PyResult<(String, String)> {
+        let wrapped = PyEstimator::new(estimator, name, version, input_type, Arc::clone(&self.raised))?;
+        let id = self.with_run(|run| run.add_estimator(Arc::new(wrapped)))?.map_err(invalid)?;
+        Ok((id.name, id.version))
     }
 
     /// Stop a span with the work it did. Never waits.
@@ -320,12 +386,14 @@ impl Tracker {
             other => return Err(invalid(format!("no ending named {other}"))),
         };
         let run = self.run.lock().expect("not poisoned").take().ok_or_else(|| stopped("tracking has stopped"))?;
+        let external = run.external_totals();
         // The writer takes the GIL to print the closing block.
         let (report, view) = py.detach(|| run.finish(outcome)).map_err(stopped)?;
         let (prediction, settled) =
             view.read(|projected| (projected.predictor.prediction().cloned(), projected.settled.clone()));
 
         let session = convert::session(py, &report)?;
+        session.set_item("external", convert::external(py, &external)?)?;
         session.set_item("started_at", self.started_at)?;
         session.set_item("location", self.location.clone())?;
         let paced: Vec<_> = self.paced.iter().map(|&(source, ..)| source).collect();
@@ -391,6 +459,51 @@ impl Tracker {
     fn with_run<R>(&self, call: impl FnOnce(&RunHandle<Projected>) -> R) -> PyResult<R> {
         let run = self.run.lock().expect("not poisoned");
         run.as_ref().map(call).ok_or_else(|| stopped("tracking has stopped"))
+    }
+}
+
+fn external_intensity((kind, value): (String, Bound<'_, PyAny>)) -> PyResult<IntensityGiven> {
+    match kind.as_str() {
+        "pinned" => Ok(IntensityGiven::Pinned(value.extract()?)),
+        "zone" => Ok(IntensityGiven::Zone(value.extract()?)),
+        other => Err(invalid(format!("no external intensity named {other}"))),
+    }
+}
+
+/// The source's energy: estimated by the estimator named, or given.
+fn energy_from(
+    run: &RunHandle<Projected>,
+    estimator: Option<(String, Option<String>)>,
+    measured: bool,
+) -> PyResult<EnergyFrom> {
+    match estimator {
+        Some((name, version)) => Ok(EnergyFrom::Estimated(run.estimator(&name, version.as_deref()).map_err(invalid)?)),
+        None => Ok(EnergyFrom::Given { measured }),
+    }
+}
+
+/// Inputs of a type the run knows, from its fields.
+fn external_inputs((input_type, fields): (String, HashMap<String, f64>)) -> PyResult<Arc<dyn Inputs>> {
+    match input_type.as_str() {
+        Tokens::INPUT_TYPE => {
+            let count = |name: &str| -> PyResult<u64> {
+                let value = fields.get(name).copied().unwrap_or(0.0);
+                if value.is_finite() && value >= 0.0 && value.fract() == 0.0 {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "checked whole and non-negative")]
+                    Ok(value as u64)
+                } else {
+                    Err(invalid(format!("tokens {name} must be a whole number at least zero, not {value}")))
+                }
+            };
+            Ok(Arc::new(Tokens {
+                input: count("input")?,
+                output: count("output")?,
+                cache_write: count("cache_write")?,
+                cache_read: count("cache_read")?,
+                latency_s: fields.get("latency_s").copied(),
+            }))
+        }
+        other => Err(invalid(format!("no input type named {other}"))),
     }
 }
 

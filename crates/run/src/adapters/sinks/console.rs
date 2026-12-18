@@ -9,6 +9,7 @@ use carbontracker::{
 use carbontracker_providers::ProbeProgress;
 
 use super::Verbosity;
+use crate::domain::external::{External, Totals};
 use crate::domain::item::{Block, Layout, Outcome, Started};
 use crate::domain::presentation::{self, PREFIX, Ready, events, paint};
 use crate::ports::Sink;
@@ -40,6 +41,8 @@ pub struct ConsoleSink {
     warned: HashSet<String>,
     /// Paint lines for a terminal.
     colour: bool,
+    /// The external usage so far, for the closing block.
+    external: Totals,
 }
 
 impl ConsoleSink {
@@ -64,6 +67,7 @@ impl ConsoleSink {
             sources: HashMap::new(),
             served_by: HashMap::new(),
             global: false,
+            external: Totals::default(),
         }
     }
 
@@ -165,7 +169,7 @@ impl ConsoleSink {
         match self.layout.clone() {
             Layout::Summary { title } => {
                 writeln!(self.out)?;
-                let block = presentation::summary(&title, report, self.logs.as_deref(), true);
+                let block = presentation::summary(&title, report, Some(&self.external), self.logs.as_deref(), true);
                 let text = if self.colour { paint::summary(&block) } else { block.plain() };
                 self.print_with(&text, str::to_owned)?;
             }
@@ -183,6 +187,12 @@ impl ConsoleSink {
                     equivalents,
                 );
                 self.print(&format!("\n{block}"))?;
+                if self.external.measurements > 0 {
+                    self.say(&presentation::external_part(&self.external).replacen("of which", "Not included above:", 1))?;
+                    if let Some(gaps) = presentation::external_gaps(&self.external) {
+                        self.say(&gaps)?;
+                    }
+                }
                 if let Some(grid) = presentation::grid_line(report) {
                     self.say(&grid)?;
                 }
@@ -315,6 +325,11 @@ impl Sink for ConsoleSink {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn external(&mut self, entry: &External) -> io::Result<()> {
+        self.external.add(entry);
         Ok(())
     }
 

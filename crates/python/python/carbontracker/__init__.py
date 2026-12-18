@@ -9,11 +9,11 @@ The ``carbontracker`` command tracks a whole command from outside;
 
 from . import parser
 from .report import Domain, Fidelity, Report, report
-from .types import Prediction, ProfilerSpanReport, Session, Source, Usage
+from .types import ExternalUsage, Prediction, ProfilerSpanReport, Session, Source, Usage
 from .spans import RunningSpan, Span
 from .tracker import CarbonTracker, TrackingError, track
 
 __all__ = [
-    "CarbonTracker", "Domain", "Fidelity", "Prediction", "ProfilerSpanReport", "Report", "RunningSpan", "Session", "Source", "Span", "TrackingError", "Usage",
+    "CarbonTracker", "Domain", "ExternalUsage", "Fidelity", "Prediction", "ProfilerSpanReport", "Report", "RunningSpan", "Session", "Source", "Span", "TrackingError", "Usage",
     "report", "track",
 ]

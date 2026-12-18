@@ -6,6 +6,7 @@
 
 mod convert;
 mod console_writer;
+mod estimator;
 mod profiler;
 mod report;
 mod tracker;
@@ -32,6 +33,16 @@ mod native {
     #[pyfunction]
     fn cli_main(py: Python<'_>, argv: Vec<String>) -> i32 {
         py.detach(|| carbontracker_cli::run(argv))
+    }
+
+    /// The estimators the package ships, as `(name, version, input_type)`.
+    #[pyfunction]
+    fn estimators() -> Vec<(String, String, &'static str)> {
+        carbontracker_run::Estimators::shipped()
+            .list()
+            .into_iter()
+            .map(|(id, input_type)| (id.name, id.version, input_type))
+            .collect()
     }
 
     /// Printed when tracking fails and `ignore_errors` is set.

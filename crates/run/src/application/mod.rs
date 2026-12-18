@@ -6,5 +6,5 @@ mod run;
 mod view;
 mod writer;
 
-pub use run::{RunConfig, RunError, RunHandle, VERSION, start};
+pub use run::{ExternalAt, RunConfig, RunError, RunHandle, VERSION, start};
 pub use view::View;

@@ -253,6 +253,57 @@ class RunningSpan:
         if not self._closed:
             self._native.mark(self.id, pairs)
 
+    def external(
+        self,
+        source,
+        *,
+        inputs=None,
+        energy_kwh: Optional[float] = None,
+        emissions_g: Optional[float] = None,
+        intensity=None,
+        estimator=None,
+        measured: bool = False,
+    ) -> None:
+        """New in 3.0.0. Record usage this span caused on hardware the
+        tracker does not measure, such as a model behind an API or a job
+        another meter read. It is kept apart from what was measured here:
+        ``Session.external`` sums it, and ``Session.total`` adds it to
+        ``Session.local``.
+
+        ``source`` is what ``tracker.external_source`` returned, or a label,
+        which declares its source on the spot with the ``intensity``,
+        ``estimator`` and ``measured`` given beside it (see
+        ``carbontracker.external``)::
+
+            span.external(cluster, energy_kwh=0.4)
+            span.external(model, inputs=Tokens(input=3100, output=420))
+            span.external("ocr.example.com", energy_kwh=0.02, intensity=Zone("DE"))
+
+        A source with an estimator takes ``inputs``; one without takes
+        ``energy_kwh`` or ``emissions_g``, and keeps inputs given alone
+        unestimated. Whatever is missing, such as energy at a source with no
+        intensity, is recorded absent and warned once per source.
+
+        The span may have stopped: usage is often known only after the work
+        ends. Recording never waits.
+
+        Raises:
+            ValueError: nothing given; a value below zero or not finite;
+                energy and emissions both given; energy or emissions at a
+                source with an estimator; inputs of another type than its
+                estimator takes; or a label already declared with other
+                settings.
+            TypeError: inputs that are not an input type such as ``Tokens``.
+            RuntimeError: tracking has stopped.
+        """
+        from . import external as _external
+
+        if self.id is None:
+            return
+        _external._record(
+            self._tracker, self._native, source, self.id, inputs, energy_kwh, emissions_g, intensity, estimator, measured
+        )
+
     def stop(self, work: Optional[Dict[str, float]] = None) -> None:
         """End the span. A ``with`` block or decorated function does this
         for you; call it yourself only for a span you ``start()``ed.

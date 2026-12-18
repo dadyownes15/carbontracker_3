@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use carbontracker::{Timestamp, TrackerEvent};
 
 use crate::domain::encode::Encoder;
+use crate::domain::external::{External, ExternalSource};
 use crate::domain::item::{Outcome, Started};
 use crate::domain::record::{Line, Record};
 use crate::ports::Sink;
@@ -73,6 +74,16 @@ impl Sink for JsonlSink {
 
     fn event(&mut self, event: &TrackerEvent) -> io::Result<()> {
         let (at, line) = self.encoder.event(event);
+        self.write(at, line)
+    }
+
+    fn external_source(&mut self, source: &ExternalSource) -> io::Result<()> {
+        let line = self.encoder.external_source(source);
+        self.write(None, line)
+    }
+
+    fn external(&mut self, entry: &External) -> io::Result<()> {
+        let (at, line) = self.encoder.external(entry);
         self.write(at, line)
     }
 
