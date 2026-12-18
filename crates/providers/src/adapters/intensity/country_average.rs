@@ -79,7 +79,7 @@ mod tests {
             fidelity: Fidelity::Modelled,
             unit: IntensityUnit::GramsCo2eq,
         };
-        let estimate = Estimate { country: CountryCode::new("DK").unwrap(), coordinates: None, by: "test" };
+        let estimate = Estimate { country: CountryCode::new("DK").unwrap(), coordinates: None, postcode: None, by: "test" };
 
         for location in [
             Location::Stated(GridLocation::Country { country_code: "dk".into() }),

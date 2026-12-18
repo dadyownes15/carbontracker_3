@@ -1,7 +1,7 @@
 //! NESO's Carbon Intensity API candidate, against a fake server serving
 //! recorded answers: what it reads for each location, and how it reads.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use wiremock::matchers::{method, path, path_regex};
@@ -18,8 +18,10 @@ use carbontracker::IntensityUnit;
 pub(super) const INTENSITY: &str = include_str!("fixtures/neso/intensity.json");
 const INTENSITY_PT24H: &str = include_str!("fixtures/neso/intensity_pt24h.json");
 pub(super) const INTENSITY_FW48H: &str = include_str!("fixtures/neso/intensity_fw48h.json");
-const REGIONAL: &str = include_str!("fixtures/neso/regional.json");
-const REGIONAL_FW48H: &str = include_str!("fixtures/neso/regional_fw48h.json");
+pub(super) const REGIONAL: &str = include_str!("fixtures/neso/regional.json");
+pub(super) const REGIONAL_FW48H: &str = include_str!("fixtures/neso/regional_fw48h.json");
+/// NESO's answer for `/regional/postcode/RG10`, recorded live: region 12.
+pub(super) const REGIONAL_POSTCODE: &str = include_str!("fixtures/neso/regional_postcode.json");
 
 const ID: ProviderId = ProviderId(40);
 const LONDON: (f64, f64) = (51.51, -0.13);
@@ -47,9 +49,14 @@ fn coordinates((latitude, longitude): (f64, f64)) -> Location {
 }
 
 fn estimated(country: &str, at: Option<(f64, f64)>) -> Location {
+    with_postcode(country, at, None)
+}
+
+fn with_postcode(country: &str, at: Option<(f64, f64)>, postcode: Option<&str>) -> Location {
     Location::Estimated(Estimate {
         country: CountryCode::new(country).unwrap(),
         coordinates: at.and_then(|(latitude, longitude)| Coordinates::new(latitude, longitude)),
+        postcode: postcode.map(str::to_owned),
         by: "test",
     })
 }
@@ -193,6 +200,10 @@ async fn a_location_off_the_gb_grid_is_declined_without_a_request() {
         coordinates(COPENHAGEN),
         estimated("DK", Some(COPENHAGEN)),
         estimated("FR", None),
+        // A postcode outside Great Britain is never sent to NESO (AC/OPEN-41).
+        with_postcode("DK", Some(COPENHAGEN), Some("1050")),
+        with_postcode("FR", None, Some("75001")),
+        with_postcode("IE", None, Some("D02 X285")),
         stated(GridLocation::Global),
     ];
     for location in elsewhere {
@@ -234,6 +245,180 @@ async fn northern_ireland_is_declined_as_off_the_gb_grid() {
         assert!(reason.contains("Northern Ireland"), "{location:?}: {reason:?}");
         assert_eq!(sent, 0, "{location:?}");
     }
+}
+
+const READING: (f64, f64) = (51.48, -0.86);
+
+async fn serve_postcode(server: &MockServer, outward: &str, answer: ResponseTemplate, times: u64) {
+    Mock::given(method("GET"))
+        .and(path(format!("/regional/postcode/{outward}")))
+        .respond_with(answer)
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+fn zone_of(outcome: &Outcome) -> String {
+    match described(outcome) {
+        SourceDescription::Intensity { location: Some(GridLocation::Zone { zone_id }), .. } => zone_id,
+        other => panic!("a zone: {other:?}"),
+    }
+}
+
+/// AC/OPEN-39 AC/OPEN-41
+#[tokio::test]
+async fn an_estimates_postcode_finds_its_region_once_and_keeps_it() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ok(REGIONAL_POSTCODE), 1).await;
+    serve_region(&server, 12).await;
+
+    let location = with_postcode("GB", Some(READING), Some("rg10 9ab"));
+    let (outcome, g_per_kwh) = probe_neso(ID, api(&server), Some(&location)).await.unwrap();
+
+    assert_eq!(zone_of(&outcome), "GB-NESO-12");
+    assert_eq!(g_per_kwh, 202.0, "region 12's own figure, read as any stated region is");
+    let [first, second] = read_twice(outcome).await;
+    assert!(first.is_ok() && second.is_ok());
+    // `expect(1)`: the reads ask region 12, never the postcode again.
+    server.verify().await;
+}
+
+/// AC/OPEN-41 AC/OPEN-27
+#[tokio::test]
+async fn the_intensity_and_its_forecast_share_one_lookup_and_one_region() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ok(REGIONAL_POSTCODE), 1).await;
+    serve_region(&server, 12).await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/regional/intensity/[^/]+/fw48h/regionid/12$"))
+        .respond_with(ok(from_this_half_hour(REGIONAL_FW48H)))
+        .mount(&server)
+        .await;
+    let location = with_postcode("GB", None, Some("RG10 9AB"));
+    // One `Api`, cloned, as the registry hands it to both probes.
+    let shared = api(&server);
+
+    let (outcome, _) = probe_neso(ID, shared.clone(), Some(&location)).await.unwrap();
+    let forecast = probe_neso_forecast(shared, Some(&location), Duration::from_secs(3600)).await.unwrap();
+
+    assert_eq!((zone_of(&outcome), forecast.zone), ("GB-NESO-12".to_owned(), "GB-NESO-12".to_owned()));
+    server.verify().await;
+}
+
+/// AC/OPEN-41 AC/OPEN-27
+#[tokio::test]
+async fn a_failed_lookup_reads_national_for_both_and_is_not_retried() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ResponseTemplate::new(500), 1).await;
+    serve_national(&server).await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/intensity/[^/]+/fw48h$"))
+        .respond_with(ok(from_this_half_hour(INTENSITY_FW48H)))
+        .mount(&server)
+        .await;
+    let location = with_postcode("GB", None, Some("RG10 9AB"));
+    let shared = api(&server);
+
+    let (outcome, _) = probe_neso(ID, shared.clone(), Some(&location)).await.unwrap();
+    let forecast = probe_neso_forecast(shared, Some(&location), Duration::from_secs(3600)).await.unwrap();
+
+    assert_eq!((zone_of(&outcome), forecast.zone), ("GB".to_owned(), "GB".to_owned()));
+    server.verify().await;
+}
+
+/// AC/OPEN-41
+#[tokio::test]
+async fn a_postcode_neso_finds_no_region_for_reads_national() {
+    let answers = [
+        // What NESO answers for a postcode it does not know (recorded for `BT1`).
+        ResponseTemplate::new(400)
+            .set_body_string(r#"{"error":{"code":"400 Bad Request","message":"No postcode match can be found."}}"#),
+        ResponseTemplate::new(404),
+        ResponseTemplate::new(429),
+        ResponseTemplate::new(503),
+        ok("not json"),
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"data":[{"postcode":"RG10"}]}"#),
+        ok(r#"{"data":[{"regionid":18}]}"#),
+        ok(r#"{"data":[{"regionid":"12"}]}"#),
+    ];
+    for answer in answers {
+        let server = MockServer::start().await;
+        let shown = format!("{answer:?}");
+        serve_postcode(&server, "RG10", answer, 1).await;
+        serve_national(&server).await;
+
+        let (outcome, _) = probe_neso(ID, api(&server), Some(&with_postcode("GB", None, Some("RG10 9AB")))).await.unwrap();
+
+        assert_eq!(zone_of(&outcome), "GB", "{shown}");
+        server.verify().await;
+    }
+}
+
+/// AC/OPEN-41
+#[tokio::test]
+async fn a_lookup_that_does_not_answer_in_time_reads_national() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ok(REGIONAL_POSTCODE).set_delay(Duration::from_secs(10)), 1).await;
+    serve_national(&server).await;
+    let api = api(&server).with_lookup_timeout(Duration::from_millis(200));
+
+    let started = Instant::now();
+    let (outcome, _) = probe_neso(ID, api, Some(&with_postcode("GB", None, Some("RG10 9AB")))).await.unwrap();
+
+    assert_eq!(zone_of(&outcome), "GB");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+}
+
+/// AC/OPEN-41
+#[tokio::test]
+async fn no_postcode_or_one_not_shaped_like_one_reads_national_without_a_lookup() {
+    for postcode in [None, Some(""), Some("   "), Some("1050"), Some("RG10 9"), Some("not a postcode")] {
+        let server = MockServer::start().await;
+        serve_national(&server).await;
+
+        let (outcome, _) = probe_neso(ID, api(&server), Some(&with_postcode("GB", Some(LONDON), postcode))).await.unwrap();
+
+        assert_eq!(zone_of(&outcome), "GB", "{postcode:?}");
+        let asked = server.received_requests().await.unwrap();
+        assert!(asked.iter().all(|request| !request.url.path().contains("postcode")), "{postcode:?}: {asked:?}");
+    }
+}
+
+/// AC/OPEN-12
+#[tokio::test]
+async fn a_belfast_postcode_is_declined_without_a_request() {
+    // Coordinates in Britain do not save it: either sign of Northern Ireland declines.
+    for location in [
+        with_postcode("GB", None, Some("BT7 1NN")),
+        with_postcode("GB", Some(LONDON), Some("bt1")),
+        with_postcode("GB", Some(BELFAST), Some("RG10 9AB")),
+    ] {
+        let (reason, sent) = declined(Some(&location)).await;
+        assert!(reason.contains("Northern Ireland"), "{location:?}: {reason:?}");
+        assert_eq!(sent, 0, "{location:?}");
+
+        let server = MockServer::start().await;
+        assert!(probe_neso_forecast(api(&server), Some(&location), Duration::from_secs(3600)).await.is_err());
+        assert!(server.received_requests().await.unwrap().is_empty(), "{location:?}");
+    }
+}
+
+/// AC/OPEN-7 AC/OPEN-41
+#[tokio::test]
+async fn a_lookup_sends_the_outward_code_and_nothing_else() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "SW1A", ok(REGIONAL_POSTCODE), 1).await;
+    serve_region(&server, 12).await;
+
+    probe_neso(ID, api(&server), Some(&with_postcode("GB", Some(LONDON), Some("SW1A 1AA")))).await.unwrap();
+
+    for request in server.received_requests().await.unwrap() {
+        assert_eq!(request.url.query(), None, "{}", request.url);
+        let sent = request.url.path();
+        assert!(!sent.contains("1AA") && !sent.contains("51.5") && !sent.contains("0.13"), "{sent}");
+    }
+    server.verify().await;
 }
 
 /// AC/OPEN-7

@@ -16,8 +16,9 @@ pub(crate) async fn estimate_by_ip(client: &reqwest::Client, url: &str) -> Resul
     parse_ipinfo(&body).ok_or_else(|| "ipinfo.io gave no country".to_owned())
 }
 
-/// `{"country": "DK", "loc": "55.6759,12.5655", …}`. An answer without a
-/// valid country is no answer; bad or missing coordinates are dropped.
+/// `{"country": "DK", "loc": "55.6759,12.5655", "postal": "1050", …}`. An
+/// answer without a valid country is no answer; bad or missing coordinates
+/// are dropped, and so is a postcode that is not a non-blank string.
 pub(crate) fn parse_ipinfo(body: &str) -> Option<Estimate> {
     let answer = serde_json::from_str::<serde_json::Value>(body).ok()?;
     let country = CountryCode::new(answer.get("country")?.as_str()?)?;
@@ -25,7 +26,14 @@ pub(crate) fn parse_ipinfo(body: &str) -> Option<Estimate> {
         let (latitude, longitude) = loc.split_once(',')?;
         Coordinates::new(latitude.trim().parse().ok()?, longitude.trim().parse().ok()?)
     });
-    Some(Estimate { country, coordinates, by: IP_GEOLOCATION })
+    // AC/OPEN-40
+    let postcode = answer
+        .get("postal")
+        .and_then(|postal| postal.as_str())
+        .map(str::trim)
+        .filter(|postal| !postal.is_empty())
+        .map(str::to_owned);
+    Some(Estimate { country, coordinates, postcode, by: IP_GEOLOCATION })
 }
 
 #[cfg(test)]
@@ -38,6 +46,31 @@ mod tests {
         assert_eq!(estimate.country.as_str(), "DK");
         assert_eq!(estimate.coordinates, Coordinates::new(55.6759, 12.5655));
         assert_eq!(estimate.by, IP_GEOLOCATION);
+    }
+
+    /// AC/OPEN-40
+    #[test]
+    fn an_answer_gives_its_postcode_as_given() {
+        let estimate = parse_ipinfo(r#"{"country":"GB","loc":"51.46,-0.87","postal":"RG10"}"#).unwrap();
+        assert_eq!(estimate.postcode.as_deref(), Some("RG10"));
+        let estimate = parse_ipinfo(r#"{"country":"GB","postal":" SW1A 1AA "}"#).unwrap();
+        assert_eq!(estimate.postcode.as_deref(), Some("SW1A 1AA"));
+    }
+
+    /// AC/OPEN-40
+    #[test]
+    fn a_missing_blank_or_non_string_postcode_is_none_and_keeps_the_rest() {
+        for body in [
+            r#"{"country":"GB","loc":"51.46,-0.87"}"#,
+            r#"{"country":"GB","loc":"51.46,-0.87","postal":""}"#,
+            r#"{"country":"GB","loc":"51.46,-0.87","postal":"   "}"#,
+            r#"{"country":"GB","loc":"51.46,-0.87","postal":null}"#,
+            r#"{"country":"GB","loc":"51.46,-0.87","postal":1050}"#,
+        ] {
+            let estimate = parse_ipinfo(body).unwrap();
+            assert_eq!(estimate.postcode, None, "{body}");
+            assert_eq!(estimate.coordinates, Coordinates::new(51.46, -0.87), "{body}");
+        }
     }
 
     #[test]

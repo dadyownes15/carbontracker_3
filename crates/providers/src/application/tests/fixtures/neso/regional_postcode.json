@@ -1,0 +1,58 @@
+{
+  "data": [
+    {
+      "regionid": 12,
+      "dnoregion": "SSE South",
+      "shortname": "South England",
+      "postcode": "RG10",
+      "data": [
+        {
+          "from": "2026-12-18T08:00Z",
+          "to": "2026-12-18T08:30Z",
+          "intensity": {
+            "forecast": 174,
+            "index": "high"
+          },
+          "generationmix": [
+            {
+              "fuel": "biomass",
+              "perc": 8.3
+            },
+            {
+              "fuel": "coal",
+              "perc": 0
+            },
+            {
+              "fuel": "imports",
+              "perc": 0.2
+            },
+            {
+              "fuel": "gas",
+              "perc": 41.5
+            },
+            {
+              "fuel": "nuclear",
+              "perc": 6.1
+            },
+            {
+              "fuel": "other",
+              "perc": 0
+            },
+            {
+              "fuel": "hydro",
+              "perc": 0
+            },
+            {
+              "fuel": "solar",
+              "perc": 0.6
+            },
+            {
+              "fuel": "wind",
+              "perc": 43.3
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -581,7 +581,7 @@ fn stated() -> Host {
 
 /// Where ipinfo places this host: Denmark, at `coordinates` if any.
 fn estimated(coordinates: Option<Coordinates>) -> Location {
-    Location::Estimated(Estimate { country: CountryCode::new("DK").unwrap(), coordinates, by: "ip-geolocation" })
+    Location::Estimated(Estimate { country: CountryCode::new("DK").unwrap(), coordinates, postcode: None, by: "ip-geolocation" })
 }
 
 /// A day-long forecast of `location`.

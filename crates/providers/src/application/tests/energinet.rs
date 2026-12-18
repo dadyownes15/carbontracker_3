@@ -45,6 +45,7 @@ fn estimated(code: &str, at: Option<(f64, f64)>) -> Location {
     Location::Estimated(Estimate {
         country: CountryCode::new(code).unwrap(),
         coordinates: at.and_then(|(latitude, longitude)| Coordinates::new(latitude, longitude)),
+        postcode: None,
         by: "test",
     })
 }
