@@ -373,7 +373,7 @@ async fn a_lookup_that_does_not_answer_in_time_reads_national() {
 /// AC/OPEN-41
 #[tokio::test]
 async fn no_postcode_or_one_not_shaped_like_one_reads_national_without_a_lookup() {
-    for postcode in [None, Some(""), Some("   "), Some("1050"), Some("RG10 9"), Some("not a postcode")] {
+    for postcode in [None, Some(""), Some("   "), Some("1050"), Some("SW1A1AA"), Some("not a postcode")] {
         let server = MockServer::start().await;
         serve_national(&server).await;
 
@@ -383,6 +383,92 @@ async fn no_postcode_or_one_not_shaped_like_one_reads_national_without_a_lookup(
         let asked = server.received_requests().await.unwrap();
         assert!(asked.iter().all(|request| !request.url.path().contains("postcode")), "{postcode:?}: {asked:?}");
     }
+}
+
+/// The reason `neso` declined `location`, against `server` as it stands.
+async fn neso_declined(server: &MockServer, api: Api, location: &Location) -> String {
+    match probe_neso(ID, api, Some(location)).await {
+        Err(reason) => reason,
+        Ok(_) => panic!("{location:?} is served: {:?}", server.received_requests().await),
+    }
+}
+
+/// AC/OPEN-41: when the national read after a refused lookup fails, the
+/// decline says the lookup's outcome, NESO's own message included.
+#[tokio::test]
+async fn a_decline_after_a_refused_lookup_says_why_the_region_was_not_found() {
+    let server = MockServer::start().await;
+    let refused = ResponseTemplate::new(400)
+        .set_body_string(r#"{"error":{"code":"400 Bad Request","message":"No postcode match can be found."}}"#);
+    serve_postcode(&server, "RG10", refused, 1).await;
+    serve(&server, "/intensity", ResponseTemplate::new(503)).await;
+    let location = with_postcode("GB", None, Some("RG10 9AB"));
+
+    let reason = neso_declined(&server, api(&server), &location).await;
+
+    assert!(
+        reason.starts_with("GB (national: postcode RG10: NESO answered 400 Bad Request: No postcode match can be found.): "),
+        "{reason:?}"
+    );
+    assert!(reason.contains("503"), "and the read's own failure: {reason:?}");
+}
+
+/// AC/OPEN-41
+#[tokio::test]
+async fn a_decline_after_a_lookup_that_timed_out_says_so() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ok(REGIONAL_POSTCODE).set_delay(Duration::from_secs(10)), 1).await;
+    serve(&server, "/intensity", ResponseTemplate::new(503)).await;
+    let api = api(&server).with_lookup_timeout(Duration::from_millis(200));
+
+    let reason = neso_declined(&server, api, &with_postcode("GB", None, Some("RG10 9AB"))).await;
+
+    assert!(reason.starts_with("GB (national: postcode RG10: NESO "), "{reason:?}");
+    assert!(reason.contains("in time"), "{reason:?}");
+}
+
+/// AC/OPEN-41
+#[tokio::test]
+async fn a_decline_after_an_answer_with_no_region_says_so() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ok(r#"{"data":[{"regionid":18}]}"#), 1).await;
+    serve(&server, "/intensity", ResponseTemplate::new(503)).await;
+
+    let reason = neso_declined(&server, api(&server), &with_postcode("GB", None, Some("RG10 9AB"))).await;
+
+    assert!(reason.starts_with("GB (national: postcode RG10: NESO's answer names region 18, which is not one it publishes): "), "{reason:?}");
+}
+
+/// AC/OPEN-39: a region found from a postcode is named as such when its read fails.
+#[tokio::test]
+async fn a_decline_of_a_found_region_says_where_it_came_from() {
+    let server = MockServer::start().await;
+    serve_postcode(&server, "RG10", ok(REGIONAL_POSTCODE), 1).await;
+    serve(&server, "/regional/regionid/12", ResponseTemplate::new(503)).await;
+    let location = with_postcode("GB", None, Some("RG10 9AB"));
+    let shared = api(&server);
+
+    let reason = neso_declined(&server, shared.clone(), &location).await;
+    assert!(reason.starts_with("GB-NESO-12 (region 12, from postcode RG10): "), "{reason:?}");
+
+    // The forecast says the same, from the lookup already made.
+    let forecast = match probe_neso_forecast(shared, Some(&location), Duration::from_secs(3600)).await {
+        Err(reason) => reason,
+        Ok(probed) => panic!("forecasts {}", probed.zone),
+    };
+    assert!(forecast.starts_with("GB-NESO-12 (region 12, from postcode RG10): "), "{forecast:?}");
+    server.verify().await;
+}
+
+/// AC/OPEN-8: a grid known without a lookup reads as its zone alone.
+#[tokio::test]
+async fn a_decline_of_a_stated_grid_names_only_its_zone() {
+    let server = MockServer::start().await;
+    serve(&server, "/intensity", ResponseTemplate::new(503)).await;
+
+    let reason = neso_declined(&server, api(&server), &zone("GB")).await;
+
+    assert!(reason.starts_with("GB: "), "{reason:?}");
 }
 
 /// AC/OPEN-12
