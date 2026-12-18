@@ -188,12 +188,11 @@ def test_verbose_zero_prints_the_predictions_warning_without_its_block(capsys):
 def test_a_refused_stop_is_a_warning_naming_the_span(capsys):
     tracker = CarbonTracker(verbose=0, **PINNED)
     outer = tracker.span("outer").start()
-    inner = tracker.span("inner", parent=outer).start()
-    outer.stop()  # stops inner with it, so the engine refuses the next stop
-    inner.stop()
+    outer.stop()
+    late = tracker.span("late", parent=outer).start()  # the engine refuses a start under a stopped parent
     tracker.stop()
     [warning] = [line for line in capsys.readouterr().out.splitlines() if "WARNING - " in line]
-    assert f"span {inner.id}" in warning and "refused" in warning, warning
+    assert f"span {late.id}" in warning and "refused" in warning, warning
 
 
 # AC/PY-10

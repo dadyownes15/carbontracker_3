@@ -15,6 +15,7 @@ in 3.0.0: ``stop()`` returns a ``Session`` of plain data, ``with
 CarbonTracker() as tracker:`` stops at the end of the block, spans measure
 any part of your code (``with tracker.span("eval"):`` or
 ``@tracker.span("eval")``), ``@track`` measures a whole function,
+``tracker.mark(...)`` reports work on the span running here,
 ``predict()`` predicts the run at any time, and a few keyword-only
 arguments say where the grid is and what draw to assume.
 """
@@ -34,7 +35,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import _native
 from . import profiler as _profiler
 from .types import Prediction, Session, Source, _prediction, _session
-from .spans import RunningSpan, Span, innermost, untracked
+from .spans import EpochSpan, RunningSpan, Span, Work, innermost, untracked, work_pairs
 
 PUE_2023 = 1.58
 """Default PUE: the Uptime Institute 2023 global average."""
@@ -129,13 +130,21 @@ class CarbonTracker:
         TrackingError: tracking couldn't start, unless ``ignore_errors``.
 
     Example:
-        Spans measure any part of your code, nested in the current epoch:
+        Spans measure parts of your code separately, listed under the
+        current epoch:
 
             tracker.epoch_start()
             with tracker.span("forward") as span:
                 ...
                 span.mark("samples", 64)
             tracker.epoch_end()
+
+        A function with no ``span`` variable marks the span open around it:
+
+            @tracker.span("step")
+            def step(batch):
+                ...
+                tracker.mark("samples", len(batch))
     """
 
     def __init__(
@@ -255,8 +264,8 @@ class CarbonTracker:
 
         self._tracking = False
         self._forked = False
-        self._epoch: Optional[int] = None
-        """The open epoch's span id."""
+        self._epoch: Optional[EpochSpan] = None
+        """The open epoch's span."""
         self.sources: Dict[str, Source] = {}
         """The power sources this tracker measures, by id: those ``components``
         leaves, with the ids ``session.sources`` uses. Empty if tracking
@@ -284,7 +293,16 @@ class CarbonTracker:
         self.stop()
 
     def epoch_start(self):
-        """Starts tracking energy consumption for current epoch. Call in the beginning of training loop."""
+        """Start measuring an epoch. Call it at the top of each pass of your
+        training loop, and ``epoch_end()`` at the bottom.
+
+        Spans opened during the epoch are listed under it in the report,
+        and ``tracker.mark`` with no other span open marks the epoch.
+
+        Raises:
+            ValueError: the tracker was made without ``epochs``, or in
+                profiler mode.
+        """
         if self._profiling is not None:
             raise ValueError("a profiler run has no epochs: use spans")
         if self.epochs is None:
@@ -292,19 +310,22 @@ class CarbonTracker:
         if self.deleted:
             return
         try:
-            self._epoch = self._native.start_span(EPOCH, None)
+            self._epoch = EpochSpan(self._native, self, self._native.start_span(EPOCH, None), EPOCH)
         except Exception as e:
             self._handle_error(e)
 
     def epoch_end(self):
-        """Ends tracking energy consumption for current epoch. Call in the end of training loop."""
+        """End the epoch ``epoch_start()`` began. Spans still open inside it
+        end with it. The prediction is printed after ``epochs_before_pred``
+        epochs, and tracking stops after ``monitor_epochs``."""
         if self.deleted:
             return
         try:
             if self._epoch is None:
                 raise RuntimeError("epoch_end() was called with no epoch open: call epoch_start() first")
-            self._native.stop_span(self._epoch, [])
-            self._epoch = None
+            epoch, self._epoch = self._epoch, None
+            epoch._end()
+            self._native.stop_span(epoch.id, [])
             self.epoch_counter += 1
             if self.epoch_counter == self.monitor_epochs:
                 self._delete("completed" if self.monitor_epochs == self.epochs else "monitored")
@@ -312,21 +333,40 @@ class CarbonTracker:
             self._handle_error(e)
 
     def span(self, name: str, parent: Optional[RunningSpan] = None, *, sources=None) -> Span:
-        """New in 3.0.0. Measure part of your code as a named span.
+        """New in 3.0.0. Measure part of your code under a name of its own.
 
-        The span starts on each ``with``, each call of a decorated function,
-        or ``start()``. It nests under ``parent`` if given, else the innermost
-        span running here, else the open epoch.
+        The report shows each span's energy and emissions separately. Use
+        the result as a ``with`` block where you can: it always ends the
+        span and nests spans by your code's structure. A decorator is a
+        ``with`` around each call of a function. Open a span by hand with
+        ``start()`` and ``stop()`` only where a ``with`` cannot reach, such
+        as separate start and end callbacks:
+
+            with tracker.span("eval") as span:      # recommended
+                evaluate()
+                span.mark("samples", 64)
+
+            @tracker.span("step")                   # a whole function
+            def step(batch):
+                ...
+
+            span = tracker.span("batch").start()   # only if `with` can't reach
+            ...
+            span.stop()
+
+        A span opened inside another span is listed under it in the report;
+        a span opened outside any other goes under the current epoch, if one
+        is open. ``parent`` picks a different span to sit under.
 
         Args:
-            name: shown in the log files, e.g. ``"eval"``. ``"epoch"`` is
-                taken by the epochs.
-            parent: the span to nest under, instead of the default.
-            sources: the power sources the span bills: domain names
-                (``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"``, ``"system"``), or
-                ``Source``s from ``tracker.sources``, one or a list. ``None``
-                bills every source. A domain this tracker does not measure
-                selects nothing.
+            name: the name the report shows, e.g. ``"eval"``. ``"epoch"`` is
+                reserved for the epochs.
+            parent: an open span to sit under, instead of the span open
+                around this code.
+            sources: what the span measures, if not everything: device kinds
+                (``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"``, ``"system"``) or
+                ``Source``s from ``tracker.sources``, one or a list. Naming a
+                kind this machine lacks measures nothing, without an error.
 
         Raises:
             ValueError: for the name ``"epoch"``, or an invalid ``sources``,
@@ -337,6 +377,51 @@ class CarbonTracker:
         if name == EPOCH:
             raise ValueError(f"{EPOCH!r} is the epochs' span name; choose another")
         return Span(self, name, parent, self._selection(sources))
+
+    def mark(self, kind: Work, amount: float = 1.0) -> None:
+        """New in 3.0.0. Record work done by the span currently open around
+        this code, without needing a ``span`` variable.
+
+        Prefer ``span.mark`` on a span you opened ``with ... as span``, which
+        says plainly which span gets the work. Use ``tracker.mark`` where
+        code cannot get at its span, such as a decorated function or a
+        helper called from inside a span. It marks the innermost open span in this thread or asyncio
+        task, else the current epoch; with neither, it does nothing. It
+        takes what ``RunningSpan.mark`` takes: ``mark("samples", 64)``,
+        ``mark("steps")``, or several kinds at once,
+        ``mark({"samples": 64, "tokens": 900})``.
+
+        Marking is cheap and never waits. After tracking stops, and in a
+        child process made with ``fork``, it does nothing.
+
+        Raises:
+            TypeError: ``kind`` is neither a name nor a dict, even when
+                nothing is open to mark.
+
+        Example:
+            @tracker.span("step")
+            def step(batch):
+                loss = model(batch)
+                tracker.mark({"samples": len(batch), "tokens": count(batch)})
+        """
+        work_pairs(kind, amount)  # refused alike, whatever is running
+        span = self.current_span()
+        if span is not None:
+            span.mark(kind, amount)
+
+    def current_span(self) -> Optional[RunningSpan]:
+        """New in 3.0.0. The span currently open around this code, or
+        ``None``: the span ``tracker.mark`` would mark and a new span would
+        sit under.
+
+        That is the innermost open span in this thread or asyncio task,
+        however it was opened (``with``, decorator or ``start()``), else the
+        current epoch, else ``None``. A new thread starts with no span open
+        in it.
+        """
+        if not self._tracking:
+            return None
+        return innermost(self) or self._epoch
 
     def predict(self, epochs: Optional[int] = None) -> Optional[Prediction]:
         """New in 3.0.0. What the whole run is expected to cost, from the epochs
@@ -364,7 +449,9 @@ class CarbonTracker:
             return self.session
         try:
             # An open epoch is closed when the session stops.
-            self._epoch = None
+            if self._epoch is not None:
+                self._epoch._end()
+                self._epoch = None
             self._delete("interrupted" if self.epochs is not None else "completed")
         except Exception as e:
             self._handle_error(e)
@@ -441,13 +528,13 @@ class CarbonTracker:
             return untracked(self, name)
         if not self._tracking:
             raise RuntimeError("tracking has stopped")
-        parent = parent or innermost(self)
-        parent_id = parent.id if parent is not None else self._epoch
+        parent = parent or self.current_span()
+        parent_id = parent.id if parent is not None else None
         if self._profiler is not None:
             id = self._profiler.start(name, parent_id, selection)
         else:
             id = self._native.start_span(name, parent_id, **selection)
-        return RunningSpan(self._native, self, id, name)
+        return RunningSpan(self._native, self, id, name, parent)
 
     def _stop_span(self, id: int, work) -> None:
         if self._profiler is not None:
