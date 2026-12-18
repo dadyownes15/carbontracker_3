@@ -2,17 +2,29 @@
 
 A span is a named stretch of your program, such as ``"eval"`` or
 ``"data-loading"``. The report shows each span's energy and emissions
-separately, so you can see which part of a run costs what. Open a span in
-whichever of three ways suits your code; they behave the same:
+separately, so you can see which part of a run costs what.
 
-    with tracker.span("eval"):              # around a block
+**Use ``with`` where you can.** The block shows where the span begins and
+ends, the span always ends, even on an error, and spans opened inside it
+nest under it, following your code's own structure:
+
+    with tracker.span("eval") as span:      # recommended
         evaluate()
+        span.mark("samples", 64)
 
-    @tracker.span("step")                   # around every call of a function
+To measure every call of a function, decorate it; that is a ``with`` around
+each call:
+
+    @tracker.span("step")
     def step(batch):
         ...
 
-    span = tracker.span("batch").start()   # by hand, e.g. in a callback
+Open and close a span by hand only when a ``with`` cannot reach, such as a
+training framework's separate start and end callbacks. It measures the same
+way, but you must make sure ``stop()`` is called, and which spans nest under
+it depends on the order your code runs in, not on how it reads:
+
+    span = tracker.span("batch").start()   # only when `with` cannot be used
     ...
     span.stop()
 
@@ -22,9 +34,11 @@ outside any other span go under the current epoch, if one is open.
 
 **Marking work.** Tell a span how much work it did, say how many samples it
 processed: ``span.mark("samples", 64)``. The work is saved with the span in
-the run's log, beside its energy, so you can relate the two. Code that has no ``span`` variable, such as a
-helper function, can call ``tracker.mark("samples", 64)`` to mark the span
-currently open around it.
+the run's log, beside its energy, so you can relate the two. Prefer marking
+the span you opened, ``with ... as span``, so it is plain which span gets
+the work. Where code cannot get at its span, such as a decorated function or
+a helper deep inside a block, ``tracker.mark("samples", 64)`` marks the span
+currently open around it instead.
 
 "Open around it" means in the same thread or asyncio task: a span opened in
 one thread is not seen from a new thread. An asyncio task does see the spans
@@ -71,11 +85,16 @@ class Span:
         """Open the span now and return it; call ``stop()`` on it when the
         work is done.
 
-        Use this when the start and the end are in different places, such
-        as a training framework's ``on_batch_start`` and ``on_batch_end``
-        callbacks, where a ``with`` block cannot reach. Until you stop it,
-        the span behaves as if you were inside a ``with`` block: spans
-        opened meanwhile nest under it and ``tracker.mark`` marks it.
+        Not the recommended way: use ``with tracker.span(...)`` where you
+        can, which always ends the span and nests by your code's structure.
+        Use ``start()`` only when the start and the end are in different
+        places, such as a training framework's ``on_batch_start`` and
+        ``on_batch_end`` callbacks, where a ``with`` block cannot reach.
+
+        Until you stop it, the span behaves as if you were inside a ``with``
+        block: spans opened meanwhile nest under it and ``tracker.mark``
+        marks it. If ``stop()`` is never called, the span stays open until
+        a span it sits inside ends, or tracking stops.
 
         Example:
             def on_batch_start(self):

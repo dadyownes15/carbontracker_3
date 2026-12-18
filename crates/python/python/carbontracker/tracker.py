@@ -336,18 +336,21 @@ class CarbonTracker:
         """New in 3.0.0. Measure part of your code under a name of its own.
 
         The report shows each span's energy and emissions separately. Use
-        the result as a ``with`` block, as a decorator, or open it by hand
-        with ``start()`` and end it with ``stop()``; all three measure the
-        same way:
+        the result as a ``with`` block where you can: it always ends the
+        span and nests spans by your code's structure. A decorator is a
+        ``with`` around each call of a function. Open a span by hand with
+        ``start()`` and ``stop()`` only where a ``with`` cannot reach, such
+        as separate start and end callbacks:
 
-            with tracker.span("eval"):
+            with tracker.span("eval") as span:      # recommended
                 evaluate()
+                span.mark("samples", 64)
 
-            @tracker.span("step")
+            @tracker.span("step")                   # a whole function
             def step(batch):
                 ...
 
-            span = tracker.span("batch").start()
+            span = tracker.span("batch").start()   # only if `with` can't reach
             ...
             span.stop()
 
@@ -379,8 +382,10 @@ class CarbonTracker:
         """New in 3.0.0. Record work done by the span currently open around
         this code, without needing a ``span`` variable.
 
-        Useful inside a decorated function or a helper called from inside a
-        span. It marks the innermost open span in this thread or asyncio
+        Prefer ``span.mark`` on a span you opened ``with ... as span``, which
+        says plainly which span gets the work. Use ``tracker.mark`` where
+        code cannot get at its span, such as a decorated function or a
+        helper called from inside a span. It marks the innermost open span in this thread or asyncio
         task, else the current epoch; with neither, it does nothing. It
         takes what ``RunningSpan.mark`` takes: ``mark("samples", 64)``,
         ``mark("steps")``, or several kinds at once,

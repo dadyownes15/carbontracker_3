@@ -114,9 +114,13 @@ epoch            3  82.3 J  27.4 J  18.7 J  33.5 J   0.00328 g
 ```
 
 Code with no handle to its span, such as a decorated function, marks the
-span running here with `tracker.mark`, else the open epoch. A span started
-with `start()`, say in a training callback, runs here until it stops, as one
-in a `with` does. A dict reports several kinds of work in one mark.
+span running here with `tracker.mark`, else the open epoch. A dict reports
+several kinds of work in one mark.
+
+Prefer `with`: it always ends the span and nests spans by your code's
+structure. Where a `with` cannot reach, such as separate start and end
+callbacks, `span = tracker.span("batch").start()` and `span.stop()` measure
+the same way, and the span counts as open around the code in between.
 
 ```python
 @tracker.span("step")
