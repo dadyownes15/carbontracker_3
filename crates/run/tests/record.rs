@@ -307,7 +307,7 @@ fn python_monitored() -> String {
     // estimator prices, on the session.
     let mut ledger = Ledger::default();
     let cluster = ledger
-        .declare("hendrix", Some(IntensityGiven::Pinned(120.0)), Some(Estimator::Metered { pue: 1.2 }))
+        .declare("hendrix", Some(IntensityGiven::Pinned(120.0)), Some(Estimator::Metered))
         .unwrap();
     sink.external_source(cluster.new.as_ref().unwrap()).unwrap();
     let mut gpu_hours = Measurement { energy_kwh: Some(0.5), ..Measurement::default() };

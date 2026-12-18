@@ -428,8 +428,8 @@ pub enum ExternalIntensity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExternalEstimator {
-    /// As a meter elsewhere read it, times the remote site's PUE.
-    Metered { pue: f64 },
+    /// As a meter where the work ran read it, overheads included.
+    Metered {},
     /// As given, with no account of how.
     Stated {},
 }

@@ -170,7 +170,7 @@ impl Encoder {
             IntensityGiven::Zone(zone) => record::ExternalIntensity::Zone { zone: zone.clone(), g_per_kwh: intensity.g_per_kwh },
         });
         let estimator = source.estimator.map(|estimator| match estimator {
-            Estimator::Metered { pue } => record::ExternalEstimator::Metered { pue },
+            Estimator::Metered => record::ExternalEstimator::Metered {},
             Estimator::Stated => record::ExternalEstimator::Stated {},
         });
         Line::ExternalSource(record::ExternalSource { id: source.id, label: source.label.clone(), intensity, estimator })

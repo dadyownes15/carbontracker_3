@@ -7,7 +7,7 @@ energy is known, then record what each span used there::
 
     from carbontracker.external import Metered, Pinned, Zone
 
-    cluster = tracker.external_source("hendrix", intensity=Zone("DK"), estimator=Metered(pue=1.15))
+    cluster = tracker.external_source("hendrix", intensity=Zone("DK"), estimator=Metered())
 
     with tracker.span("train") as span:
         ...
@@ -16,6 +16,9 @@ energy is known, then record what each span used there::
 A label in place of a source declares it on the spot::
 
     span.external("ocr.example.com", energy_kwh=0.02)
+
+External energy is taken as reported, with the overheads of where it ran:
+no PUE is applied to it, this tracker's or another.
 
 External usage is kept apart from what this tracker measured:
 ``Session.local`` and ``Session.external`` are the two parts, and
@@ -49,10 +52,8 @@ class Zone:
 @dataclass(frozen=True)
 class Metered:
     """Energy as a meter where the work ran read it, such as DCGM on a
-    cluster node, times that site's PUE. Its fidelity is ``measured``. Takes
-    ``energy_kwh``."""
-
-    pue: float = 1.0
+    cluster node or a service that meters each call. Its fidelity is
+    ``measured``. Takes ``energy_kwh``."""
 
 
 @dataclass(frozen=True)
@@ -86,13 +87,13 @@ def _intensity(intensity: Optional[Intensity]) -> Optional[Tuple[str, object]]:
     raise TypeError(f"intensity is Pinned or Zone, not {type(intensity).__name__}")
 
 
-def _estimator(estimator: Optional[Estimator]) -> Optional[Tuple[str, Optional[float]]]:
+def _estimator(estimator: Optional[Estimator]) -> Optional[str]:
     if estimator is None:
         return None
     if isinstance(estimator, Metered):
-        return ("metered", float(estimator.pue))
+        return "metered"
     if isinstance(estimator, Stated):
-        return ("stated", None)
+        return "stated"
     raise TypeError(f"estimator is Metered or Stated, not {type(estimator).__name__}")
 
 

@@ -426,16 +426,16 @@ class CarbonTracker:
         the grid it runs on, ``Pinned(g_per_kwh)`` or ``Zone("DK")``, from
         ``carbontracker.external``; without one, its energy counts and its
         emissions do not. ``estimator`` says how its energy is known:
-        ``Metered(pue=...)`` for a meter's reading, ``Stated()`` for a figure
-        given with no account of how. This tracker's own grid and PUE are
-        never used for it.
+        ``Metered()`` for a meter's reading, ``Stated()`` for a figure given
+        with no account of how. Its energy is taken as reported, overheads
+        included: this tracker's own grid and PUE are never used for it.
 
         Declaring the same label again with the same intensity and estimator
         gives the same source. Declaring never waits.
 
         Raises:
             ValueError: no label; an intensity below zero; a zone with no
-                known intensity; a PUE below 1; or a label already declared
+                known intensity; or a label already declared
                 with another intensity or estimator.
             RuntimeError: tracking has stopped.
         """

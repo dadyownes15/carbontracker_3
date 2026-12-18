@@ -23,7 +23,7 @@ def kinds(lines):
 # AC/EXT-1, AC/EXT-36, AC/EXT-37, AC/EXT-39
 def test_a_measurement_is_recorded_apart_and_summed_on_the_session_line(tmp_path):
     with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
-        cluster = tracker.external_source("hendrix", intensity=Pinned(200.0), estimator=Metered(pue=1.5))
+        cluster = tracker.external_source("hendrix", intensity=Pinned(200.0), estimator=Metered())
         with tracker.span("train") as span:
             span.external(cluster, energy_kwh=2.0, work={"gpu_hours": 4.0})
     lines = record(tmp_path)
@@ -34,20 +34,21 @@ def test_a_measurement_is_recorded_apart_and_summed_on_the_session_line(tmp_path
         "id": cluster.id,
         "label": "hendrix",
         "intensity": {"kind": "pinned", "g_per_kwh": 200.0},
-        "estimator": {"kind": "metered", "pue": 1.5},
+        "estimator": {"kind": "metered"},
     }
     [entry] = [line for line in lines if line["kind"] == "external"]
     train = next(line["span"] for line in lines if line["kind"] == "span_started" and line["name"] == "train")
     assert entry["source"] == cluster.id and entry["span"] == train
-    assert entry["energy_kwh"] == 3.0 and entry["emissions_g"] == 600.0
+    assert entry["energy_kwh"] == 2.0 and entry["emissions_g"] == 400.0
     assert (entry["energy_fidelity"], entry["intensity_fidelity"]) == ("measured", "stated")
     assert entry["work"] == [{"kind": "gpu_hours", "amount": 4.0}]
     session = lines[-1]
     assert session["kind"] == "session"
-    assert session["external"]["energy_kwh"] == 3.0
-    assert session["external"]["by_fidelity"] == {"measured": {"energy_kwh": 3.0, "emissions_g": 600.0}}
-    # Local usage keeps its name and meaning.
-    assert session["energy_kwh"] < 3.0
+    assert session["external"]["energy_kwh"] == 2.0
+    assert session["external"]["by_fidelity"] == {"measured": {"energy_kwh": 2.0, "emissions_g": 400.0}}
+    # Local usage keeps its name and meaning, and the tracker's PUE is not
+    # applied to external energy.
+    assert session["energy_kwh"] < 2.0
     order = kinds(lines)
     assert order.index("external_source") < order.index("external") < order.index("session")
 
@@ -159,7 +160,7 @@ def test_each_gap_is_recorded_counted_and_warned_once_per_source(tmp_path, capsy
 # AC/EXT-34
 def test_an_estimator_with_no_intensity_is_warned_when_declared(capsys):
     with CarbonTracker(verbose=1, **PINNED) as tracker:
-        tracker.external_source("hendrix", estimator=Metered(pue=1.1))
+        tracker.external_source("hendrix", estimator=Metered())
     assert "hendrix: no intensity, so its emissions will not be counted" in capsys.readouterr().out
 
 
@@ -170,7 +171,6 @@ def test_an_estimator_with_no_intensity_is_warned_when_declared(capsys):
         (lambda t: t.external_source(""), "needs a label"),
         (lambda t: t.external_source("dc", intensity=Zone("XX")), "no grid intensity is known for zone XX"),
         (lambda t: t.external_source("dc", intensity=Pinned(-1.0)), "at least zero"),
-        (lambda t: t.external_source("dc", estimator=Metered(pue=0.9)), "PUE is at least 1"),
         (lambda t: t.external("dc"), "needs work, energy or emissions"),
         (lambda t: t.external("dc", energy_kwh=float("nan")), "at least zero"),
         (lambda t: t.external("dc", energy_kwh=1.0, emissions_g=1.0), "not both"),

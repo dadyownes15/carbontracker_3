@@ -243,13 +243,13 @@ impl Tracker {
 
     /// Declare an external source; returns its id. `intensity` is
     /// `("pinned", g_per_kwh)` or `("zone", zone)`; `estimator` is
-    /// `("metered", pue)` or `("stated", None)`.
+    /// `"metered"` or `"stated"`.
     #[pyo3(signature = (label, *, intensity=None, estimator=None))]
     fn external_source(
         &self,
         label: &str,
         intensity: Option<(String, Bound<'_, PyAny>)>,
-        estimator: Option<(String, Option<f64>)>,
+        estimator: Option<String>,
     ) -> PyResult<u32> {
         let intensity = intensity.map(external_intensity).transpose()?;
         let estimator = estimator.map(external_estimator).transpose()?;
@@ -267,7 +267,7 @@ impl Tracker {
         span: Option<usize>,
         label: Option<String>,
         intensity: Option<(String, Bound<'_, PyAny>)>,
-        estimator: Option<(String, Option<f64>)>,
+        estimator: Option<String>,
         work: Vec<(String, f64)>,
         energy_kwh: Option<f64>,
         emissions_g: Option<f64>,
@@ -448,9 +448,9 @@ fn external_intensity((kind, value): (String, Bound<'_, PyAny>)) -> PyResult<Int
     }
 }
 
-fn external_estimator((kind, pue): (String, Option<f64>)) -> PyResult<Estimator> {
+fn external_estimator(kind: String) -> PyResult<Estimator> {
     match kind.as_str() {
-        "metered" => Ok(Estimator::Metered { pue: pue.unwrap_or(1.0) }),
+        "metered" => Ok(Estimator::Metered),
         "stated" => Ok(Estimator::Stated),
         other => Err(invalid(format!("no estimator named {other}"))),
     }

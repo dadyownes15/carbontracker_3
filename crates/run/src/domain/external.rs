@@ -4,7 +4,9 @@
 //!
 //! An [ExternalSource] is a place work runs: a label, the intensity of its
 //! grid, and the estimator that says how its energy is known. A [Measurement]
-//! is what one span used there. The [Ledger] declares sources, turns each
+//! is what one span used there. External energy is taken as reported, with
+//! the overheads of where it ran: no PUE is applied to it, this host's or
+//! another. The [Ledger] declares sources, turns each
 //! measurement into an [External] entry, says what is missing from it, and
 //! keeps the session's sums. It cuts nothing and asks no provider: an entry
 //! needs no cut.
@@ -30,8 +32,9 @@ pub enum IntensityGiven {
 /// How a source's energy is known.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Estimator {
-    /// Energy as a meter elsewhere read it, times the remote site's `pue`.
-    Metered { pue: f64 },
+    /// Energy as a meter where the work ran read it, its site's overheads
+    /// included.
+    Metered,
     /// Energy or emissions given with no account of how.
     Stated,
 }
@@ -39,7 +42,7 @@ pub enum Estimator {
 impl Estimator {
     fn fidelity(self) -> Fidelity {
         match self {
-            Self::Metered { .. } => Fidelity::Measured,
+            Self::Metered => Fidelity::Measured,
             Self::Stated => Fidelity::Stated,
         }
     }
@@ -137,8 +140,6 @@ pub enum ExternalError {
     NoLabel,
     #[error("{what} must be finite and at least zero, not {value}")]
     Invalid { what: String, value: f64 },
-    #[error("a PUE is at least 1, not {0}")]
-    Pue(f64),
     #[error("no grid intensity is known for zone {0}")]
     UnknownZone(String),
     #[error("{label} is already an external source with another intensity or estimator")]
@@ -219,7 +220,7 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// No label, an invalid figure or PUE, a zone with no known intensity, or
+    /// No label, an invalid figure, a zone with no known intensity, or
     /// a label already declared with another intensity or estimator.
     pub fn declare(
         &mut self,
@@ -232,11 +233,6 @@ impl Ledger {
             return Err(ExternalError::NoLabel);
         }
         let intensity = given.as_ref().map(resolve).transpose()?;
-        if let Some(Estimator::Metered { pue }) = estimator
-            && !(pue.is_finite() && pue >= 1.0)
-        {
-            return Err(ExternalError::Pue(pue));
-        }
         if let Some(&id) = self.by_label.get(label) {
             let known = &self.sources[id as usize];
             if known.given != given || known.estimator != estimator {
@@ -320,10 +316,6 @@ impl Ledger {
         let mut gaps = Vec::new();
         let (energy, emissions, intensity, energy_fidelity, intensity_fidelity) = if let Some(kwh) = energy_kwh {
             let estimator = taken("energy", Estimator::takes_energy)?;
-            let kwh = match estimator {
-                Estimator::Metered { pue } => kwh * pue,
-                Estimator::Stated => kwh,
-            };
             match source.intensity {
                 Some(Intensity { g_per_kwh, fidelity }) => {
                     (Some(kwh), Some(kwh * g_per_kwh), Some(g_per_kwh), Some(estimator.fidelity()), Some(fidelity))
@@ -431,14 +423,14 @@ mod tests {
 
     // AC/EXT-7, AC/EXT-9, AC/EXT-24
     #[test]
-    fn metered_energy_is_measured_and_takes_the_remote_pue() {
+    fn metered_energy_is_measured_and_taken_as_reported() {
         let mut ledger = Ledger::default();
         let id = ledger
-            .declare("hendrix", Some(IntensityGiven::Pinned(100.0)), Some(Estimator::Metered { pue: 1.5 }))
+            .declare("hendrix", Some(IntensityGiven::Pinned(100.0)), Some(Estimator::Metered))
             .unwrap()
             .id;
         let entry = ledger.record(id, Some(SpanId::new(3)), at(), energy(2.0)).unwrap().entry;
-        assert_eq!(entry.energy_kwh, Some(3.0));
+        assert_eq!(entry.energy_kwh, Some(2.0));
         assert_eq!(entry.energy_fidelity, Some(Fidelity::Measured));
         assert_eq!(entry.intensity_fidelity, Some(Fidelity::Stated));
         assert_eq!(entry.span, Some(SpanId::new(3)));
@@ -490,7 +482,7 @@ mod tests {
     #[test]
     fn work_beside_energy_is_a_note_with_no_gap() {
         let mut ledger = Ledger::default();
-        let id = ledger.declare("hendrix", Some(IntensityGiven::Pinned(50.0)), Some(Estimator::Metered { pue: 1.0 })).unwrap().id;
+        let id = ledger.declare("hendrix", Some(IntensityGiven::Pinned(50.0)), Some(Estimator::Metered)).unwrap().id;
         let mut measurement = work("gpu_hours", 4.0);
         measurement.energy_kwh = Some(1.2);
         let recorded = ledger.record(id, None, at(), measurement).unwrap();
@@ -530,7 +522,7 @@ mod tests {
     #[test]
     fn an_estimator_without_intensity_is_warned_when_declared() {
         let mut ledger = Ledger::default();
-        let declared = ledger.declare("hendrix", None, Some(Estimator::Metered { pue: 1.1 })).unwrap();
+        let declared = ledger.declare("hendrix", None, Some(Estimator::Metered)).unwrap();
         assert_eq!(declared.warnings, ["hendrix: no intensity, so its emissions will not be counted"]);
     }
 
@@ -559,7 +551,7 @@ mod tests {
     #[test]
     fn a_measurement_that_contradicts_itself_or_its_source_is_refused() {
         let mut ledger = Ledger::default();
-        let metered = ledger.declare("m", None, Some(Estimator::Metered { pue: 1.0 })).unwrap().id;
+        let metered = ledger.declare("m", None, Some(Estimator::Metered)).unwrap().id;
         let bare = ledger.declare("w", None, None).unwrap().id;
         let emissions = Measurement { emissions_g: Some(1.0), ..Measurement::default() };
         let both = Measurement { energy_kwh: Some(1.0), emissions_g: Some(1.0), ..Measurement::default() };
@@ -577,7 +569,7 @@ mod tests {
     #[test]
     fn the_totals_sum_energy_and_known_emissions_by_fidelity() {
         let mut ledger = Ledger::default();
-        let metered = ledger.declare("m", Some(IntensityGiven::Pinned(100.0)), Some(Estimator::Metered { pue: 1.0 })).unwrap().id;
+        let metered = ledger.declare("m", Some(IntensityGiven::Pinned(100.0)), Some(Estimator::Metered)).unwrap().id;
         let stated = ledger.declare("s", None, Some(Estimator::Stated)).unwrap().id;
         ledger.record(metered, None, at(), energy(1.0)).unwrap();
         ledger.record(stated, None, at(), energy(2.0)).unwrap();
