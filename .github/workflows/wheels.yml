@@ -21,7 +21,7 @@ jobs:
           - { os: macos-latest, target: aarch64, test: true }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tag matches package version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -32,7 +32,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: auto
           args: --release -m crates/python/Cargo.toml -o dist
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: matrix.test
         with:
           python-version: "3.12"
@@ -43,7 +43,7 @@ jobs:
           carbontracker --help
           carbontracker --no-log --global --power 10 --intensity 100 python -c "print('tracked')"
           python -c "from carbontracker import CarbonTracker; t = CarbonTracker(epochs=1, power=10, intensity=100, global_=True, verbose=0); t.epoch_start(); t.epoch_end(); assert t.stop().total.energy_kwh > 0"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
           path: dist/*.whl
@@ -51,12 +51,12 @@ jobs:
   sdist:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: -m crates/python/Cargo.toml -o dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-sdist
           path: dist/*.tar.gz
@@ -68,7 +68,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheel-*
           merge-multiple: true
