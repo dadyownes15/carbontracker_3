@@ -1,0 +1,10 @@
+{
+  "ip": "192.0.2.1",
+  "city": "Twyford",
+  "region": "England",
+  "country": "GB",
+  "loc": "51.4769,-0.8661",
+  "org": "AS64496 Example ISP",
+  "postal": "RG10",
+  "timezone": "Europe/London"
+}

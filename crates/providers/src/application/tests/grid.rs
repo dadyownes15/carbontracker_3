@@ -775,6 +775,56 @@ async fn great_britain_is_billed_and_forecast_from_neso() {
     assert_eq!((forecast.location(), forecast.served_by()), (Some(&zone("GB")), "neso-forecast"));
 }
 
+/// ipinfo's answer for a host in Great Britain: `postal` is the outward
+/// code alone, as ipinfo gives it there.
+const IPINFO_GB: &str = include_str!("fixtures/ipinfo_gb.json");
+
+/// AC/OPEN-39 AC/OPEN-40 AC/OPEN-41 AC/OPEN-27
+#[tokio::test]
+async fn an_estimated_british_host_is_billed_and_forecast_from_its_postcodes_region() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/json")).respond_with(ok(IPINFO_GB)).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/regional/postcode/RG10"))
+        .respond_with(ok(super::neso::REGIONAL_POSTCODE))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/regional/regionid/12")).respond_with(ok(super::neso::REGIONAL)).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"^/regional/intensity/[^/]+/fw48h/regionid/12$"))
+        .respond_with(ok(super::neso::from_this_half_hour(super::neso::REGIONAL_FW48H)))
+        .mount(&server)
+        .await;
+
+    let resolution = probe(&server, config(None, false)).await;
+
+    assert!(serving(&resolution, NESO), "{:?}", resolution.candidates());
+    let (intensity, forecast) = grid_sources(&resolution);
+    assert_eq!(location_of(&intensity), Some(&zone("GB-NESO-12")));
+    assert_eq!((forecast.location(), forecast.served_by()), (Some(&zone("GB-NESO-12")), "neso-forecast"));
+    server.verify().await;
+}
+
+/// AC/OPEN-12 AC/OPEN-24
+#[tokio::test]
+async fn an_estimated_host_with_a_belfast_postcode_is_not_billed_from_neso() {
+    let server = MockServer::start().await;
+    let mut belfast: serde_json::Value = serde_json::from_str(IPINFO_GB).unwrap();
+    belfast["postal"] = "BT7".into();
+    belfast.as_object_mut().unwrap().remove("loc");
+    Mock::given(method("GET")).and(path("/json")).respond_with(ok(belfast.to_string())).mount(&server).await;
+
+    let resolution = probe(&server, config(None, false)).await;
+
+    assert!(declined(&resolution, NESO).contains("Northern Ireland"), "{:?}", resolution.candidates());
+    let asked = server.received_requests().await.unwrap();
+    assert!(
+        asked.iter().all(|request| !request.url.path().starts_with("/regional") && request.url.path() != "/intensity"),
+        "nothing asked of NESO: {asked:?}"
+    );
+}
+
 /// AC/OPEN-24 AC/OPEN-27 AC/OPEN-29
 #[tokio::test]
 async fn a_country_only_energy_charts_publishes_is_billed_and_forecast_from_it() {

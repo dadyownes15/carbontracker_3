@@ -425,7 +425,7 @@ mod tests {
     }
 
     fn estimated(coordinates: Option<Coordinates>) -> Vec<Query> {
-        let estimate = Estimate { country: CountryCode::new("DK").unwrap(), coordinates, by: "test" };
+        let estimate = Estimate { country: CountryCode::new("DK").unwrap(), coordinates, postcode: None, by: "test" };
         queries(Some(&Location::Estimated(estimate)))
     }
 

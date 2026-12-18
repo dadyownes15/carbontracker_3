@@ -51,6 +51,7 @@ review: ## Every printout, for a person to read
 .PHONY: live
 live: ## Tests that need network; Electricity Maps ones need keys
 	cargo test -p carbontracker-providers --test live_location -- --ignored
+	cargo test -p carbontracker-providers --test live_open_intensity -- --ignored --test-threads=1
 	@if [ -n "$${CARBONTRACKER_EM_FREE_KEY:-}" ]; then \
 		cargo test -p carbontracker-providers --test live_intensity -- --ignored free_key; \
 	else echo "CARBONTRACKER_EM_FREE_KEY unset: free_key skipped"; fi

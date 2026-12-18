@@ -259,7 +259,7 @@ mod tests {
     /// AC/OPEN-10
     #[test]
     fn an_estimate_is_read_as_the_country_it_lies_in() {
-        let estimate = Estimate { country: CountryCode::new("FR").unwrap(), coordinates: Coordinates::new(48.86, 2.35), by: "test" };
+        let estimate = Estimate { country: CountryCode::new("FR").unwrap(), coordinates: Coordinates::new(48.86, 2.35), postcode: None, by: "test" };
         let (country, code) = country_of(Some(&Location::Estimated(estimate))).unwrap();
         assert_eq!((country.as_str(), code), ("FR", "fr"));
     }

@@ -4,19 +4,20 @@
 //! National figures are read from the latest half-hour with an `actual`;
 //! a region has only a `forecast`, so it is read from the current
 //! half-hour's. The API takes no key and is sent nothing but the grid asked
-//! for.
+//! for, or, for an estimated location, the outward part of its postcode.
 
 // Not yet placed in the chains.
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::adapters::intensity::electricity_maps::{cut_to_horizon, ForecastProbe};
 use crate::application::forecaster::Fetch;
-use crate::domain::location::{Coordinates, Location};
+use crate::domain::location::{Coordinates, Estimate, Location};
 use crate::ports::{Outcome, Probed};
 use carbontracker::{Cooldown, Provider, ProviderError, ProviderId, ProviderResponse, Reading, Sample, SourceId};
 use carbontracker::{Fidelity, GridLocation, IntensityUnit, SourceDescription, Timestamp};
@@ -71,50 +72,106 @@ impl Target {
     }
 }
 
-/// The grid `location` reads, or why NESO cannot read it. Decided without a
-/// request.
-pub(crate) fn target(location: Option<&Location>) -> Result<Target, String> {
+/// What a location asks of NESO, decided without a request: a grid known
+/// already, or the region of an outward postcode, which NESO is asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Want {
+    Known(Target),
+    /// An outward postcode in Great Britain, uppercased: `RG10`.
+    Postcode(String),
+}
+
+/// What `location` asks of NESO, or why NESO cannot read it. Nothing is
+/// sent for a location NESO declines.
+pub(crate) fn want(location: Option<&Location>) -> Result<Want, String> {
     let Some(location) = location else {
         return Err("no location, and NESO publishes only Great Britain's grid".to_owned());
     };
-    let outside = || format!("{location} is outside Great Britain, the only grid NESO publishes");
-    let northern_ireland = || format!("{location} is in Northern Ireland, which is not on the Great Britain grid");
     match location {
-        Location::Stated(GridLocation::Zone { zone_id }) => {
-            let zone = zone_id.trim().to_ascii_uppercase();
-            match zone.as_str() {
-                "GB" => Ok(Target::National),
-                "GB-NIR" => Err(northern_ireland()),
-                _ => match zone.strip_prefix("GB-NESO-") {
-                    Some(id) => id
-                        .parse()
-                        .ok()
-                        .filter(|id| REGION_IDS.contains(id))
-                        .map(Target::Region)
-                        .ok_or_else(|| format!("{} is not a NESO region: region ids are 1 to 17", zone_id.trim())),
-                    None => Err(outside()),
-                },
-            }
-        }
+        Location::Stated(GridLocation::Zone { zone_id }) => stated_zone(zone_id, location).map(Want::Known),
         Location::Stated(GridLocation::Country { country_code }) if country_code.trim().eq_ignore_ascii_case("GB") => {
-            Ok(Target::National)
+            Ok(Want::Known(Target::National))
         }
         Location::Stated(GridLocation::Coordinates { latitude, longitude }) => {
             match Coordinates::new(*latitude, *longitude).map(place) {
-                Some(Place::Britain) => Ok(Target::National),
-                Some(Place::NorthernIreland) => Err(northern_ireland()),
-                _ => Err(outside()),
+                Some(Place::Britain) => Ok(Want::Known(Target::National)),
+                Some(Place::NorthernIreland) => Err(in_northern_ireland(location)),
+                _ => Err(outside_great_britain(location)),
             }
         }
-        Location::Stated(_) => Err(outside()),
-        Location::Estimated(estimate) if estimate.country.as_str() != "GB" => Err(outside()),
-        // The country is Great Britain's; coordinates only tell Northern Ireland apart.
-        Location::Estimated(estimate) => match estimate.coordinates.map(place) {
-            Some(Place::NorthernIreland) => Err(northern_ireland()),
-            // An estimate reads national until its postcode is looked up (AC/OPEN-41).
-            _ => Ok(Target::National),
-        },
+        Location::Stated(_) => Err(outside_great_britain(location)),
+        Location::Estimated(estimate) => estimated(estimate, location),
     }
+}
+
+/// A stated zone: `GB`, or a region `GB-NESO-<id>` (AC/OPEN-8, AC/OPEN-37).
+fn stated_zone(zone_id: &str, location: &Location) -> Result<Target, String> {
+    let zone = zone_id.trim().to_ascii_uppercase();
+    if zone == "GB" {
+        return Ok(Target::National);
+    }
+    if zone == "GB-NIR" {
+        return Err(in_northern_ireland(location));
+    }
+    let Some(id) = zone.strip_prefix("GB-NESO-") else {
+        return Err(outside_great_britain(location));
+    };
+    id.parse()
+        .ok()
+        .filter(|id| REGION_IDS.contains(id))
+        .map(Target::Region)
+        .ok_or_else(|| format!("{} is not a NESO region: region ids are 1 to 17", zone_id.trim()))
+}
+
+/// An estimated location in Great Britain asks for its postcode's region,
+/// and with no usable postcode reads national (AC/OPEN-39, AC/OPEN-41).
+/// Coordinates or a postcode in Northern Ireland decline it (AC/OPEN-12).
+fn estimated(estimate: &Estimate, location: &Location) -> Result<Want, String> {
+    if estimate.country.as_str() != "GB" {
+        return Err(outside_great_britain(location));
+    }
+    if estimate.coordinates.map(place) == Some(Place::NorthernIreland) {
+        return Err(in_northern_ireland(location));
+    }
+    match estimate.postcode.as_deref().and_then(outward) {
+        Some(code) if is_northern_irish(&code) => Err(format!(
+            "{location} has a Northern Ireland postcode, and Northern Ireland is not on the Great Britain grid"
+        )),
+        Some(code) => Ok(Want::Postcode(code)),
+        None => Ok(Want::Known(Target::National)),
+    }
+}
+
+fn outside_great_britain(location: &Location) -> String {
+    format!("{location} is outside Great Britain, the only grid NESO publishes")
+}
+
+fn in_northern_ireland(location: &Location) -> String {
+    format!("{location} is in Northern Ireland, which is not on the Great Britain grid")
+}
+
+/// The outward code of a UK postcode, uppercased: the part before the space,
+/// so `"rg10 9ab"` is `RG10`. ipinfo gives this part alone. `None` unless it
+/// is shaped like one, so nothing but an outward code is ever sent.
+pub(crate) fn outward(postcode: &str) -> Option<String> {
+    let code = postcode.split_whitespace().next()?.to_ascii_uppercase();
+    is_outward_code(&code).then_some(code)
+}
+
+/// An area of one or two letters, then a district: a digit and at most one
+/// more letter or digit. `M1`, `RG10` and `EC1A` are; `1050` and `RG` are not.
+fn is_outward_code(code: &str) -> bool {
+    let area_length = code.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(code.len());
+    let (area, district) = code.split_at(area_length);
+    (1..=2).contains(&area.len())
+        && (1..=2).contains(&district.len())
+        && district.starts_with(|c: char| c.is_ascii_digit())
+        && district.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Whether an outward code is in Northern Ireland, whose only area is `BT`.
+fn is_northern_irish(code: &str) -> bool {
+    code.starts_with("BT")
 }
 
 #[derive(Debug, PartialEq)]
@@ -142,16 +199,94 @@ fn place(at: Coordinates) -> Place {
     if britain { Place::Britain } else { Place::Elsewhere }
 }
 
-/// Where both candidates ask.
+/// The grid NESO is read for, and how it was chosen. Every reason the
+/// candidates give starts with it, so a lookup that fell back to national is
+/// said in any decline that follows: `GB (national: postcode RG10: NESO
+/// answered 400 Bad Request: No postcode match can be found.)`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Choice {
+    pub(crate) target: Target,
+    /// How a postcode lookup chose it; `None` for a grid known without one.
+    pub(crate) how: Option<String>,
+}
+
+impl Choice {
+    fn known(target: Target) -> Self {
+        Self { target, how: None }
+    }
+
+    fn found(id: u8, code: &str) -> Self {
+        Self { target: Target::Region(id), how: Some(format!("region {id}, from postcode {code}")) }
+    }
+
+    fn national_because(code: &str, why: &str) -> Self {
+        Self { target: Target::National, how: Some(format!("national: postcode {code}: {why}")) }
+    }
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.how {
+            Some(how) => write!(formatter, "{} ({how})", self.target.zone()),
+            None => formatter.write_str(&self.target.zone()),
+        }
+    }
+}
+
+/// Where both candidates ask. Clones share what each postcode lookup chose,
+/// so the intensity and its forecast ask NESO once and read one grid
+/// (AC/OPEN-27).
 #[derive(Clone)]
 pub(crate) struct Api {
     pub(crate) client: reqwest::Client,
     pub(crate) base_url: String,
+    /// What each outward code looked up chose, by code.
+    chosen: Arc<Mutex<HashMap<String, Choice>>>,
+    lookup_timeout: Duration,
 }
 
 impl Api {
     pub(crate) fn new(client: &reqwest::Client, base_url: &str) -> Self {
-        Self { client: client.clone(), base_url: base_url.to_owned() }
+        Self { client: client.clone(), base_url: base_url.to_owned(), chosen: Arc::default(), lookup_timeout: FETCH_TIMEOUT }
+    }
+
+    /// A shorter wait on the postcode lookup, for tests of a lookup that
+    /// does not answer.
+    #[cfg(test)]
+    pub(crate) fn with_lookup_timeout(mut self, timeout: Duration) -> Self {
+        self.lookup_timeout = timeout;
+        self
+    }
+
+    /// The grid `want` reads. A postcode's region is asked of NESO once; when
+    /// NESO gives none, the choice is national, saying why (AC/OPEN-41).
+    pub(crate) async fn choose(&self, want: Want) -> Choice {
+        let code = match want {
+            Want::Known(target) => return Choice::known(target),
+            Want::Postcode(code) => code,
+        };
+        if let Some(choice) = self.chosen.lock().unwrap().get(&code) {
+            return choice.clone();
+        }
+        let choice = match self.region_of(&code).await {
+            Ok(id) => Choice::found(id, &code),
+            Err(why) => Choice::national_because(&code, &why),
+        };
+        self.chosen.lock().unwrap().entry(code).or_insert(choice).clone()
+    }
+
+    /// The region NESO gives an outward postcode, or why it gives none.
+    /// Sends the outward code alone, never coordinates.
+    async fn region_of(&self, code: &str) -> Result<u8, String> {
+        let url = format!("{}/regional/postcode/{code}", self.base_url);
+        let response = self.client.get(url).timeout(self.lookup_timeout).send().await.map_err(lookup_failed)?;
+        let status = response.status();
+        let body = response.text().await.map_err(lookup_failed)?;
+        let answer: Option<serde_json::Value> = serde_json::from_str(&body).ok();
+        if !status.is_success() {
+            return Err(refused_lookup(status, answer.as_ref()));
+        }
+        region_in(&answer.ok_or("NESO's answer is not JSON")?)
     }
 
     async fn get(&self, path: &str) -> Result<serde_json::Value, ProviderError> {
@@ -239,6 +374,34 @@ fn points(answer: &serde_json::Value) -> Option<Vec<Point>> {
         .collect()
 }
 
+/// Why a lookup got no answer: no connection, or no answer in time.
+fn lookup_failed(error: reqwest::Error) -> String {
+    crate::adapters::http::failure("NESO", &error)
+}
+
+/// A lookup NESO refused, with the message it gave, if it gave one:
+/// `NESO answered 400 Bad Request: No postcode match can be found.`
+fn refused_lookup(status: reqwest::StatusCode, answer: Option<&serde_json::Value>) -> String {
+    let message = answer.and_then(|answer| answer.pointer("/error/message")).and_then(|message| message.as_str());
+    match message {
+        Some(message) => format!("NESO answered {status}: {message}"),
+        None => format!("NESO answered {status}"),
+    }
+}
+
+/// The region id in a postcode answer, `{"data": [{"regionid": 12, …}]}`,
+/// or why there is none NESO publishes.
+fn region_in(answer: &serde_json::Value) -> Result<u8, String> {
+    let id = answer
+        .pointer("/data/0/regionid")
+        .and_then(|id| id.as_u64())
+        .ok_or("NESO's answer names no region")?;
+    u8::try_from(id)
+        .ok()
+        .filter(|id| REGION_IDS.contains(id))
+        .ok_or_else(|| format!("NESO's answer names region {id}, which is not one it publishes"))
+}
+
 fn unparsed() -> ProviderError {
     ProviderError::Invalid("an intensity that does not parse".to_owned())
 }
@@ -289,8 +452,9 @@ fn parse_forecast(answer: &serde_json::Value) -> Result<Vec<Sample>, ProviderErr
 
 /// Returns the outcome and the intensity from the confirming fetch.
 pub(crate) async fn probe_neso(id: ProviderId, api: Api, location: Option<&Location>) -> Probed<(Outcome, f64)> {
-    let target = target(location)?;
-    let current = api.latest(target).await.map_err(|error| format!("{}: {error}", target.zone()))?;
+    let choice = api.choose(want(location)?).await;
+    let target = choice.target;
+    let current = api.latest(target).await.map_err(|error| format!("{choice}: {error}"))?;
     let g_per_kwh = current.value();
 
     let sid = SourceId::new(id, 0);
@@ -345,18 +509,19 @@ impl Provider for Neso {
 /// NESO's forecast for the grid `location` reads, as far as NESO publishes
 /// it. Declines what [probe_neso] declines, or an answer with no point ahead.
 pub(crate) async fn probe_neso_forecast(api: Api, location: Option<&Location>, horizon: Duration) -> Probed<ForecastProbe> {
-    let target = target(location)?;
+    let choice = api.choose(want(location)?).await;
+    let target = choice.target;
     let zone = target.zone();
     let horizon = horizon.min(FORECAST_REACH);
     let now = Utc::now();
 
-    let answer = api.get(&target.forecast_path(now)).await.map_err(|error| format!("{zone}: {error}"))?;
-    let curve = parse_forecast(&answer).map_err(|error| format!("{zone}: {error}"))?;
+    let answer = api.get(&target.forecast_path(now)).await.map_err(|error| format!("{choice}: {error}"))?;
+    let curve = parse_forecast(&answer).map_err(|error| format!("{choice}: {error}"))?;
     let reach = curve
         .last()
         .and_then(|last| (*last.observed_at() - now).to_std().ok())
         .filter(|reach| !reach.is_zero())
-        .ok_or_else(|| format!("the forecast for {zone} has no point ahead"))?;
+        .ok_or_else(|| format!("the forecast for {choice} has no point ahead"))?;
 
     let base_url = api.base_url.clone();
     let fetch: Fetch = Arc::new(move || {
@@ -370,6 +535,96 @@ pub(crate) async fn probe_neso_forecast(api: Api, location: Option<&Location>, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AC/OPEN-41
+    #[test]
+    fn the_outward_code_is_the_part_before_the_space_uppercased() {
+        for (postcode, expected) in [
+            ("RG10", "RG10"),
+            ("RG10 9AB", "RG10"),
+            ("rg10 9ab", "RG10"),
+            ("  EC1A  1BB ", "EC1A"),
+            ("M1", "M1"),
+            ("W1A", "W1A"),
+            ("B1", "B1"),
+            ("BT7 1NN", "BT7"),
+        ] {
+            assert_eq!(outward(postcode).as_deref(), Some(expected), "{postcode:?}");
+        }
+    }
+
+    /// AC/OPEN-41: nothing but an outward code is ever sent.
+    #[test]
+    fn what_does_not_start_with_an_outward_code_has_none() {
+        for postcode in ["", "   ", "1050", "75001", "RG", "RG100", "SW1A1AA", "R G10", "RG10/9AB", "ÅR1", "R-1"] {
+            assert_eq!(outward(postcode), None, "{postcode:?}");
+        }
+    }
+
+    /// AC/OPEN-41
+    #[test]
+    fn an_outward_code_is_an_area_of_one_or_two_letters_then_a_district() {
+        for code in ["M1", "M10", "M1A", "RG1", "RG10", "EC1A"] {
+            assert!(is_outward_code(code), "{code}");
+        }
+        for code in ["", "M", "RGB1", "1M", "M-1", "MA", "RG1AB", "EC1A2"] {
+            assert!(!is_outward_code(code), "{code}");
+        }
+    }
+
+    /// AC/OPEN-12
+    #[test]
+    fn only_area_bt_is_northern_irish() {
+        for code in ["BT1", "BT7", "BT48"] {
+            assert!(is_northern_irish(code), "{code}");
+        }
+        for code in ["B1", "B12", "BS1", "BA1", "TB1"] {
+            assert!(!is_northern_irish(code), "{code}");
+        }
+    }
+
+    /// AC/OPEN-41 AC/OPEN-37
+    #[test]
+    fn a_postcode_answer_gives_its_region_or_says_why_not() {
+        let region = |body: &str| region_in(&serde_json::from_str(body).unwrap());
+        assert_eq!(region(r#"{"data":[{"regionid":12,"postcode":"RG10"}]}"#), Ok(12));
+        for (body, said) in [
+            (r#"{"data":[{"regionid":0}]}"#, "region 0, which is not one it publishes"),
+            (r#"{"data":[{"regionid":18}]}"#, "region 18, which is not one it publishes"),
+            (r#"{"data":[{"regionid":300}]}"#, "region 300, which is not one it publishes"),
+            (r#"{"data":[{"regionid":-1}]}"#, "names no region"),
+            (r#"{"data":[{"regionid":"12"}]}"#, "names no region"),
+            (r#"{"data":[{"postcode":"RG10"}]}"#, "names no region"),
+            (r#"{"data":[]}"#, "names no region"),
+            (r#"{"data":{}}"#, "names no region"),
+        ] {
+            let reason = region(body).expect_err(body);
+            assert!(reason.contains(said), "{body}: {reason:?}");
+        }
+    }
+
+    /// AC/OPEN-41: a refusal keeps NESO's own message.
+    #[test]
+    fn a_refused_lookup_says_the_status_and_neso_s_message() {
+        let answer = serde_json::json!({"error": {"code": "400 Bad Request", "message": "No postcode match can be found."}});
+        assert_eq!(
+            refused_lookup(reqwest::StatusCode::BAD_REQUEST, Some(&answer)),
+            "NESO answered 400 Bad Request: No postcode match can be found."
+        );
+        assert_eq!(refused_lookup(reqwest::StatusCode::BAD_GATEWAY, None), "NESO answered 502 Bad Gateway");
+    }
+
+    /// AC/OPEN-41: a choice names its grid, and how a lookup made it.
+    #[test]
+    fn a_choice_reads_as_its_zone_and_how_it_was_chosen() {
+        assert_eq!(Choice::known(Target::National).to_string(), "GB");
+        assert_eq!(Choice::known(Target::Region(13)).to_string(), "GB-NESO-13");
+        assert_eq!(Choice::found(12, "RG10").to_string(), "GB-NESO-12 (region 12, from postcode RG10)");
+        assert_eq!(
+            Choice::national_because("RG10", "NESO answered 503 Service Unavailable").to_string(),
+            "GB (national: postcode RG10: NESO answered 503 Service Unavailable)"
+        );
+    }
 
     fn at(latitude: f64, longitude: f64) -> Place {
         place(Coordinates::new(latitude, longitude).unwrap())

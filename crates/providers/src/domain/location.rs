@@ -57,6 +57,10 @@ impl fmt::Display for Location {
 pub struct Estimate {
     pub country: CountryCode,
     pub coordinates: Option<Coordinates>,
+    /// The postcode the estimator gave, as it gave it, when it gave one
+    /// (AC/OPEN-40). Never printed: it says more about where the host is than
+    /// the country and rounded coordinates do.
+    pub postcode: Option<String>,
     /// The estimator's candidate name.
     pub by: &'static str,
 }
@@ -165,7 +169,7 @@ mod tests {
         assert_eq!(stated(GridLocation::Coordinates { latitude: 55.0, longitude: 12.0 }).country(), None);
         assert_eq!(stated(GridLocation::Global).country(), None);
 
-        let estimate = Estimate { country: dk.unwrap(), coordinates: None, by: "test" };
+        let estimate = Estimate { country: dk.unwrap(), coordinates: None, postcode: None, by: "test" };
         assert_eq!(Location::Estimated(estimate).country(), dk);
     }
 
@@ -174,6 +178,7 @@ mod tests {
         let estimate = Estimate {
             country: CountryCode::new("DK").unwrap(),
             coordinates: Coordinates::new(55.6759, 12.5655),
+            postcode: Some("1050".to_owned()),
             by: "test",
         };
         assert_eq!(estimate.to_string(), "DK (55.68, 12.57)");
