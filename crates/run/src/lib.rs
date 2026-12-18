@@ -29,7 +29,8 @@ pub use adapters::{
     standard_sinks,
 };
 pub use application::{ExternalAt, RunConfig, RunError, RunHandle, VERSION, View, start};
-pub use domain::external::{Estimator, External, ExternalError, ExternalSource, Gap, IntensityGiven, Measurement, Totals as ExternalTotals};
+pub use carbontracker_providers::{EnergyEstimate, Estimator, EstimatorId, Estimators, Inputs, Tokens};
+pub use domain::external::{EnergyFrom, External, ExternalError, ExternalSource, Gap, IntensityGiven, Measurement, RecordedInputs, Totals as ExternalTotals};
 pub use domain::item::{Block, ForecastSource, Item, Layout, Outcome, Started};
 pub use domain::report::{Readings, Report, Run, SettledSpan, SpanGroup, Total, Unreadable, readings};
 pub use domain::{presentation, record};

@@ -15,7 +15,9 @@ use crate::application::forwarder::ForwarderHandle;
 use crate::application::view::View;
 use crate::application::writer::WriterHandle;
 use crate::domain::encode;
-use crate::domain::external::{Estimator, ExternalError, IntensityGiven, Ledger, Measurement, Totals};
+use carbontracker_providers::{Estimator, EstimatorId};
+
+use crate::domain::external::{EnergyFrom, ExternalError, IntensityGiven, Ledger, Measurement, Totals};
 use crate::domain::item::{ForecastSource, Item, Outcome, Started};
 use crate::domain::{presentation, record};
 use crate::ports::Projection;
@@ -213,7 +215,7 @@ pub enum ExternalAt {
     Label {
         label: String,
         intensity: Option<IntensityGiven>,
-        estimator: Option<Estimator>,
+        energy: EnergyFrom,
     },
 }
 
@@ -243,10 +245,10 @@ impl<P: Projection> RunHandle<P> {
         &self,
         label: &str,
         intensity: Option<IntensityGiven>,
-        estimator: Option<Estimator>,
+        energy: EnergyFrom,
     ) -> Result<u32, ExternalError> {
         let mut ledger = self.external.lock().expect("not poisoned");
-        let declared = ledger.declare(label, intensity, estimator)?;
+        let declared = ledger.declare(label, intensity, energy)?;
         self.declared(declared.new, declared.warnings);
         Ok(declared.id)
     }
@@ -262,8 +264,8 @@ impl<P: Projection> RunHandle<P> {
         let mut ledger = self.external.lock().expect("not poisoned");
         let (id, declared) = match at {
             ExternalAt::Source(id) => (id, None),
-            ExternalAt::Label { label, intensity, estimator } => {
-                let declared = ledger.declare_for(&label, intensity, estimator, &measurement)?;
+            ExternalAt::Label { label, intensity, energy } => {
+                let declared = ledger.declare_for(&label, intensity, energy)?;
                 (declared.id, Some(declared))
             }
         };
@@ -277,6 +279,30 @@ impl<P: Projection> RunHandle<P> {
             self.forwarder.item(Item::Warning(warning));
         }
         Ok(())
+    }
+
+    /// The id of the estimator `name` at `version`, or of its greatest
+    /// version when `version` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// No such estimator.
+    pub fn estimator(&self, name: &str, version: Option<&str>) -> Result<EstimatorId, ExternalError> {
+        self.external.lock().expect("not poisoned").estimator(name, version)
+    }
+
+    /// Adds a caller's estimator for this run; returns its id.
+    ///
+    /// # Errors
+    ///
+    /// Its id is already an estimator's.
+    pub fn add_estimator(&self, estimator: Arc<dyn Estimator>) -> Result<EstimatorId, ExternalError> {
+        self.external.lock().expect("not poisoned").add_estimator(estimator)
+    }
+
+    /// The estimators this run can name, with the input type each takes.
+    pub fn estimators(&self) -> Vec<(EstimatorId, &'static str)> {
+        self.external.lock().expect("not poisoned").estimators().list()
     }
 
     /// The session's external usage so far.

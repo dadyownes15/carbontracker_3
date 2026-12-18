@@ -19,7 +19,7 @@ use carbontracker::{
 };
 use carbontracker_providers::{Location, Measure, Resolution, Verdict};
 
-use crate::domain::external::{self, Estimator, External, ExternalSource, Gap, IntensityGiven, Totals};
+use crate::domain::external::{self, EnergyFrom, External, ExternalSource, Gap, IntensityGiven, Totals};
 use crate::domain::item::Outcome;
 use crate::domain::record::{self, Line};
 
@@ -169,11 +169,13 @@ impl Encoder {
             IntensityGiven::Pinned(g_per_kwh) => record::ExternalIntensity::Pinned { g_per_kwh: *g_per_kwh },
             IntensityGiven::Zone(zone) => record::ExternalIntensity::Zone { zone: zone.clone(), g_per_kwh: intensity.g_per_kwh },
         });
-        let estimator = source.estimator.map(|estimator| match estimator {
-            Estimator::Metered => record::ExternalEstimator::Metered {},
-            Estimator::Stated => record::ExternalEstimator::Stated {},
-        });
-        Line::ExternalSource(record::ExternalSource { id: source.id, label: source.label.clone(), intensity, estimator })
+        let energy = match &source.energy {
+            EnergyFrom::Given { measured } => record::ExternalEnergy::Given { measured: *measured },
+            EnergyFrom::Estimated(id) => {
+                record::ExternalEnergy::Estimated { name: id.name.clone(), version: id.version.clone() }
+            }
+        };
+        Line::ExternalSource(record::ExternalSource { id: source.id, label: source.label.clone(), intensity, energy })
     }
 
     /// Encodes an external measurement, with its timestamp, and adds it to
@@ -183,8 +185,13 @@ impl Encoder {
         let line = record::External {
             source: entry.source,
             span: entry.span.map(|span| span.get() as u64),
-            work: entries(&entry.work),
+            inputs: entry.inputs.as_ref().map(|inputs| record::ExternalInputs {
+                input_type: inputs.input_type.clone(),
+                fields: inputs.fields.clone(),
+            }),
             energy_kwh: entry.energy_kwh,
+            energy_low_kwh: entry.energy_range_kwh.map(|(low, _)| low),
+            energy_high_kwh: entry.energy_range_kwh.map(|(_, high)| high),
             intensity_g_per_kwh: entry.intensity_g_per_kwh,
             emissions_g: entry.emissions_g,
             energy_fidelity: entry.energy_fidelity.map(fidelity),
@@ -231,7 +238,7 @@ pub fn external_totals(totals: &Totals) -> Option<record::ExternalTotals> {
 fn gap(gap: Gap) -> record::ExternalGap {
     match gap {
         external::Gap::EnergyWithoutIntensity => record::ExternalGap::EnergyWithoutIntensity,
-        external::Gap::WorkUnpriced => record::ExternalGap::WorkUnpriced,
+        external::Gap::Unestimated => record::ExternalGap::Unestimated,
         external::Gap::EmissionsWithoutEnergy => record::ExternalGap::EmissionsWithoutEnergy,
     }
 }

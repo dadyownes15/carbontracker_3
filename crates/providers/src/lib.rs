@@ -18,6 +18,10 @@
 //! Laid out as the engine is: `domain` what probing is asked for and finds;
 //! `ports` what a candidate yields; `application` the registry and its
 //! chains; `adapters` the candidates, by power, intensity and system.
+//!
+//! Estimators for external usage sit alongside: their contract in
+//! `ports::estimator`, the [Estimators] registry in `application`, and each
+//! input type with its estimators in `adapters::estimators`.
 
 mod adapters;
 mod application;
@@ -25,14 +29,16 @@ mod domain;
 mod ports;
 
 pub use adapters::constant::StaticProvider;
+pub use adapters::estimators::tokens::Tokens;
 pub use adapters::intensity::constant::{WORLD_AVERAGE_G_PER_KWH, WORLD_AVERAGE_UNIT};
 pub use adapters::intensity::country_average::national_average;
 pub use adapters::intensity::electricity_maps::{check_key, KeyCheck, URL_VARIABLE};
 pub use adapters::system::config_file;
 pub use adapters::system::process::process_tree;
-pub use application::{ForecastReport, Forecaster, ProbeProgress, ProviderRegistry, Resolution};
+pub use application::{Clash, Estimators, ForecastReport, Forecaster, ProbeProgress, ProviderRegistry, Resolution};
 pub use domain::config::{
     ApiKey, GridConfig, KeyedService, Measure, MeasureParseError, Pinned, ProbeConfig, ProbeConfigError,
 };
 pub use domain::location::{Coordinates, CountryCode, Estimate, Location};
+pub use ports::estimator::{EnergyEstimate, Estimator, EstimatorId, Inputs};
 pub use domain::verdict::{CandidateOutcome, Verdict};

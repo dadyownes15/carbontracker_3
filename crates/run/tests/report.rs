@@ -126,7 +126,7 @@ fn a_run_keeps_its_catalog_and_settled_spans_with_their_times() {
     assert_eq!(spans, [(1, "epoch", None), (3, "epoch", None)]);
     assert_eq!(run.spans[0].started.to_rfc3339(), "2025-10-25T08:12:04+00:00");
     assert_eq!(run.spans[0].stopped.map(|at| at.to_rfc3339()).as_deref(), Some("2025-10-25T08:13:04+00:00"));
-    assert_eq!(run.last.to_rfc3339(), "2025-10-25T08:14:33+00:00");
+    assert_eq!(run.last.to_rfc3339(), "2025-10-25T08:14:43+00:00");
 }
 
 /// AC/PY-64

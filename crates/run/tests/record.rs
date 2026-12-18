@@ -23,7 +23,32 @@ use carbontracker::{
 };
 use carbontracker_run::record;
 use carbontracker_run::domain::external::Ledger;
-use carbontracker_run::{Estimator, IntensityGiven, JsonlSink, Measurement, Outcome, Sink, Started};
+use carbontracker_run::{
+    EnergyEstimate, EnergyFrom, Estimator, EstimatorId, Inputs, IntensityGiven, JsonlSink, Measurement, Outcome, Sink,
+    Started, Tokens,
+};
+
+/// An estimator for the golden: 1 Wh per thousand output tokens, ±50%.
+struct PerOutputToken;
+
+impl Estimator for PerOutputToken {
+    fn id(&self) -> &EstimatorId {
+        static ID: std::sync::LazyLock<EstimatorId> =
+            std::sync::LazyLock::new(|| EstimatorId { name: "per-output-token".into(), version: "1".into() });
+        &ID
+    }
+
+    fn input_type(&self) -> &'static str {
+        Tokens::INPUT_TYPE
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn estimate(&self, _: &str, inputs: &dyn Inputs) -> EnergyEstimate {
+        let tokens = inputs.as_any().downcast_ref::<Tokens>().expect("the ledger checked the type");
+        let kwh = tokens.output as f64 / 1_000_000.0;
+        EnergyEstimate::Energy { kwh, range: Some((kwh * 0.5, kwh * 1.5)) }
+    }
+}
 use chrono::{DateTime, TimeDelta};
 use carbontracker::IntensityUnit;
 
@@ -303,25 +328,32 @@ fn python_monitored() -> String {
         sink.event(&event).unwrap();
     }
     // External usage: a metered cluster with a pinned grid, measured on the
-    // eval span after it closed; a stated service with no grid; and work no
-    // estimator prices, on the session.
+    // eval span after it closed; a stated service with no grid; a model whose
+    // tokens an estimator prices; and tokens nothing estimates, on the session.
     let mut ledger = Ledger::default();
+    let per_token = ledger.add_estimator(Arc::new(PerOutputToken)).unwrap();
     let cluster = ledger
-        .declare("hendrix", Some(IntensityGiven::Pinned(120.0)), Some(Estimator::Metered))
+        .declare("hendrix", Some(IntensityGiven::Pinned(120.0)), EnergyFrom::Given { measured: true })
         .unwrap();
     sink.external_source(cluster.new.as_ref().unwrap()).unwrap();
-    let mut gpu_hours = Measurement { energy_kwh: Some(0.5), ..Measurement::default() };
-    gpu_hours.work = Work::of("gpu_hours", 2.0);
-    let entry = ledger.record(cluster.id, Some(eval), t(100), gpu_hours).unwrap().entry;
+    let metered = Measurement { energy_kwh: Some(0.5), ..Measurement::default() };
+    let entry = ledger.record(cluster.id, Some(eval), t(100), metered).unwrap().entry;
     sink.external(&entry).unwrap();
-    let service = ledger.declare("ocr.example.com", None, Some(Estimator::Stated)).unwrap();
+    let service = ledger.declare("ocr.example.com", None, EnergyFrom::Given { measured: false }).unwrap();
     sink.external_source(service.new.as_ref().unwrap()).unwrap();
     let stated = Measurement { energy_kwh: Some(0.02), ..Measurement::default() };
     sink.external(&ledger.record(service.id, Some(second), t(110), stated).unwrap().entry).unwrap();
-    let model = ledger.declare("anthropic/claude-sonnet-4-5", None, None).unwrap();
+    let model = ledger
+        .declare("anthropic/claude-sonnet-4-5", Some(IntensityGiven::Pinned(400.0)), EnergyFrom::Estimated(per_token))
+        .unwrap();
     sink.external_source(model.new.as_ref().unwrap()).unwrap();
-    let tokens = Measurement { work: Work::of("output_tokens", 420.0), ..Measurement::default() };
-    sink.external(&ledger.record(model.id, None, t(115), tokens).unwrap().entry).unwrap();
+    let call = Tokens { input: 3100, output: 420, latency_s: Some(2.5), ..Tokens::default() };
+    let call = Measurement { inputs: Some(Arc::new(call)), ..Measurement::default() };
+    sink.external(&ledger.record(model.id, Some(second), t(112), call).unwrap().entry).unwrap();
+    let unpriced = ledger.declare("anthropic/claude-opus-5-5", None, EnergyFrom::Given { measured: false }).unwrap();
+    sink.external_source(unpriced.new.as_ref().unwrap()).unwrap();
+    let tokens = Measurement { inputs: Some(Arc::new(Tokens { output: 900, ..Tokens::default() })), ..Measurement::default() };
+    sink.external(&ledger.record(unpriced.id, None, t(115), tokens).unwrap().entry).unwrap();
     sink.gap().unwrap();
     sink.outcome(&Outcome::Monitored { epochs_done: 2 })
         .unwrap();

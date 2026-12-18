@@ -415,7 +415,8 @@ class CarbonTracker:
         label: str,
         *,
         intensity: Optional[_external.Intensity] = None,
-        estimator: Optional[_external.Estimator] = None,
+        estimator: Optional[object] = None,
+        measured: bool = False,
     ) -> _external.ExternalSource:
         """New in 3.0.0. Declare a place work runs that this tracker does not
         measure: a model behind an API, a remote service, a cluster another
@@ -425,38 +426,51 @@ class CarbonTracker:
         ``"anthropic/claude-sonnet-4-5"``, ``"hendrix"``. ``intensity`` is
         the grid it runs on, ``Pinned(g_per_kwh)`` or ``Zone("DK")``, from
         ``carbontracker.external``; without one, its energy counts and its
-        emissions do not. ``estimator`` says how its energy is known:
-        ``Metered()`` for a meter's reading, ``Stated()`` for a figure given
-        with no account of how. Its energy is taken as reported, overheads
-        included: this tracker's own grid and PUE are never used for it.
+        emissions do not.
 
-        Declaring the same label again with the same intensity and estimator
-        gives the same source. Declaring never waits.
+        ``estimator`` turns inputs, such as ``Tokens``, into energy: an
+        object with ``name``, ``version``, ``input_type`` and ``estimate``,
+        or the name of one carbontracker ships (none yet). Without one, the
+        source takes energy or emissions as given. ``measured`` is for
+        reporting only: it labels the figures given as measured rather than
+        stated, and changes no number. Energy is taken as reported,
+        overheads included: this tracker's own grid and PUE are never used
+        for it.
+
+        Declaring the same label again with the same settings gives the same
+        source. Declaring never waits.
 
         Raises:
             ValueError: no label; an intensity below zero; a zone with no
-                known intensity; or a label already declared
-                with another intensity or estimator.
+                known intensity; an estimator no one registered; or a label
+                already declared with other settings.
+            TypeError: an estimator without what one needs.
             RuntimeError: tracking has stopped.
         """
-        id = self._live_native().external_source(
-            label, intensity=_external._intensity(intensity), estimator=_external._estimator(estimator)
+        native = self._live_native()
+        id = native.external_source(
+            label,
+            intensity=_external._intensity(intensity),
+            estimator=_external._estimator(self, native, estimator),
+            measured=measured,
         )
-        return _external.ExternalSource(id, label.strip(), intensity, estimator)
+        return _external.ExternalSource(id, label.strip(), intensity, estimator, measured)
 
     def external(
         self,
         source,
         *,
-        work: Optional[Dict[str, float]] = None,
+        inputs: Optional[_external.Inputs] = None,
         energy_kwh: Optional[float] = None,
         emissions_g: Optional[float] = None,
         intensity: Optional[_external.Intensity] = None,
-        estimator: Optional[_external.Estimator] = None,
+        estimator: Optional[object] = None,
+        measured: bool = False,
     ) -> None:
         """New in 3.0.0. Record usage at an external source on the session
         rather than a span; ``RunningSpan.external`` says how."""
-        _external._record(self._live_native(), source, None, work, energy_kwh, emissions_g, intensity, estimator)
+        native = self._live_native()
+        _external._record(self, native, source, None, inputs, energy_kwh, emissions_g, intensity, estimator, measured)
 
     def _live_native(self):
         if not self._tracking or self._native is None:

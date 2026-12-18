@@ -409,9 +409,8 @@ pub struct ExternalSource {
     /// The intensity as given; absent when none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intensity: Option<ExternalIntensity>,
-    /// How its energy is known; absent when it has no estimator.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimator: Option<ExternalEstimator>,
+    /// How its energy is known.
+    pub energy: ExternalEnergy,
 }
 
 /// An external source's intensity, as given.
@@ -427,11 +426,21 @@ pub enum ExternalIntensity {
 /// How an external source's energy is known.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ExternalEstimator {
-    /// As a meter where the work ran read it, overheads included.
-    Metered {},
-    /// As given, with no account of how.
-    Stated {},
+pub enum ExternalEnergy {
+    /// Given by the caller and taken as is; `measured` labels it measured
+    /// rather than stated, and changes no number.
+    Given { measured: bool },
+    /// Estimated from inputs by the estimator `name` at `version`.
+    Estimated { name: String, version: String },
+}
+
+/// What a measurement gave an estimator: its type, and its fields beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExternalInputs {
+    #[serde(rename = "type")]
+    pub input_type: String,
+    #[serde(flatten)]
+    pub fields: BTreeMap<String, f64>,
 }
 
 /// One measurement at an external source.
@@ -443,13 +452,19 @@ pub struct External {
     /// The span it is billed to; absent for the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<u64>,
-    /// The work it reported, priced or not.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub work: Vec<WorkEntry>,
+    /// The inputs it reported, estimated or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<ExternalInputs>,
     pub energy_kwh: Option<f64>,
+    /// The estimator's low bound on the energy, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_low_kwh: Option<f64>,
+    /// The estimator's high bound on the energy, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_high_kwh: Option<f64>,
     pub intensity_g_per_kwh: Option<f64>,
     pub emissions_g: Option<f64>,
-    /// The energy's, from the source's estimator.
+    /// The energy's: measured or stated when given, modelled when estimated.
     pub energy_fidelity: Option<Fidelity>,
     /// The intensity's, from the source.
     pub intensity_fidelity: Option<Fidelity>,
@@ -464,8 +479,8 @@ pub struct External {
 pub enum ExternalGap {
     /// Energy at a source with no intensity: emissions not counted.
     EnergyWithoutIntensity,
-    /// Work no estimator priced: energy not counted.
-    WorkUnpriced,
+    /// Inputs nothing estimated: energy not counted.
+    Unestimated,
     /// Emissions given without energy: energy not counted.
     EmissionsWithoutEnergy,
 }

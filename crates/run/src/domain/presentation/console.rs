@@ -442,7 +442,7 @@ pub fn external_part(external: &crate::domain::external::Totals) -> String {
 }
 
 /// What the external part leaves out, e.g. `external: 3 without intensity,
-/// 2 unpriced`; `None` when nothing.
+/// 2 unestimated`; `None` when nothing.
 pub fn external_gaps(external: &crate::domain::external::Totals) -> Option<String> {
     use crate::domain::external::Gap;
     let said: Vec<String> = external
@@ -451,7 +451,7 @@ pub fn external_gaps(external: &crate::domain::external::Totals) -> Option<Strin
         .map(|(gap, count)| {
             let what = match gap {
                 Gap::EnergyWithoutIntensity => "without intensity",
-                Gap::WorkUnpriced => "unpriced",
+                Gap::Unestimated => "unestimated",
                 Gap::EmissionsWithoutEnergy => "without energy",
             };
             format!("{count} {what}")
