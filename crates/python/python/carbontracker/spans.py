@@ -1,20 +1,34 @@
-"""Spans: measure any part of your code, as ``with``, a decorator, or by hand.
+"""Spans: measure the energy and emissions of any part of your code.
 
-    with tracker.span("eval") as span:
-        span.mark("samples", 64)
+A span is a named stretch of your program, such as ``"eval"`` or
+``"data-loading"``. The report shows each span's energy and emissions
+separately, so you can see which part of a run costs what. Open a span in
+whichever of three ways suits your code; they behave the same:
 
-    @tracker.span("step")
+    with tracker.span("eval"):              # around a block
+        evaluate()
+
+    @tracker.span("step")                   # around every call of a function
     def step(batch):
-        tracker.mark({"samples": len(batch), "tokens": count(batch)})
+        ...
 
-    span = tracker.span("batch").start()   # in one callback
-    span.stop()                             # in another
+    span = tracker.span("batch").start()   # by hand, e.g. in a callback
+    ...
+    span.stop()
 
-All three open the same span: from its start until it stops it runs here, in
-the thread or task that started it. A span nests under the innermost span
-running here, else under the open epoch. ``tracker.mark`` marks that same
-span, so code with no handle to its span, such as a decorated function, can
-report its work.
+**Nesting.** A span opened while another is open becomes its child, and
+the report lists it under its parent (``epoch/train``). Spans opened
+outside any other span go under the current epoch, if one is open.
+
+**Marking work.** Tell a span how much work it did, say how many samples it
+processed: ``span.mark("samples", 64)``. The work is saved with the span in
+the run's log, beside its energy, so you can relate the two. Code that has no ``span`` variable, such as a
+helper function, can call ``tracker.mark("samples", 64)`` to mark the span
+currently open around it.
+
+"Open around it" means in the same thread or asyncio task: a span opened in
+one thread is not seen from a new thread. An asyncio task does see the spans
+open where it was created.
 """
 
 from __future__ import annotations
@@ -39,8 +53,13 @@ Work = Union[str, Mapping[str, float]]
 
 
 class Span:
-    """A span not started yet. Each ``with``, decorated call or ``start()``
-    starts a new one, so the same ``Span`` can be used again and again."""
+    """A span ready to be opened, as returned by ``tracker.span(name)``.
+
+    It measures nothing yet. Each ``with`` block, each call of a decorated
+    function and each ``start()`` opens a new, separate measurement, so one
+    ``Span`` can be reused as often as you like. The report groups the
+    measurements by name: a span used in a loop shows its count, total,
+    mean, minimum and maximum."""
 
     def __init__(self, tracker, name: str, parent: Optional[RunningSpan], selection: Dict[str, List[str]]):
         self._tracker = tracker
@@ -49,8 +68,25 @@ class Span:
         self._selection = selection
 
     def start(self) -> RunningSpan:
-        """Start a span now; stop it yourself. It runs here until it stops, as
-        in a ``with``."""
+        """Open the span now and return it; call ``stop()`` on it when the
+        work is done.
+
+        Use this when the start and the end are in different places, such
+        as a training framework's ``on_batch_start`` and ``on_batch_end``
+        callbacks, where a ``with`` block cannot reach. Until you stop it,
+        the span behaves as if you were inside a ``with`` block: spans
+        opened meanwhile nest under it and ``tracker.mark`` marks it.
+
+        Example:
+            def on_batch_start(self):
+                self.span = tracker.span("batch").start()
+
+            def on_batch_end(self):
+                self.span.stop()
+
+        Raises:
+            RuntimeError: tracking has already stopped.
+        """
         running = self._tracker._start_span(self.name, self._parent, self._selection)
         running._previous = _open(_running.get())
         _running.set(running)
@@ -73,9 +109,15 @@ class Span:
         return self if self._tracker._tracking else nullcontext()
 
     def __call__(self, function):
-        """Use as a decorator: each call is a span of its own, or for a
-        generator each run of its body. Once tracking has stopped, the
-        function runs untracked."""
+        """Use as a decorator: every call of the function is measured as
+        a span of its own. Works on ordinary and ``async`` functions.
+
+        On a generator (a function that ``yield``s), only the time spent
+        inside the generator counts: each step, from asking for the next
+        item to receiving it, is a span of its own. The time your loop
+        spends on each item in between is not charged to the generator.
+
+        Once tracking has stopped, the function still runs, unmeasured."""
         if inspect.isasyncgenfunction(function):
 
             @functools.wraps(function)
@@ -141,7 +183,11 @@ class Span:
 
 
 class RunningSpan:
-    """An open span. Stop it, or let its ``with`` stop it."""
+    """A span being measured right now: what ``with tracker.span(...) as
+    span``, ``start()`` and ``tracker.current_span()`` give you.
+
+    Use it to report work with ``mark`` and, if you opened it with
+    ``start()``, to end it with ``stop()``. ``name`` is the name you gave."""
 
     def __init__(self, native, tracker, id: Optional[int], name: str, parent: Optional[RunningSpan] = None):
         self._native = native
@@ -165,17 +211,38 @@ class RunningSpan:
         return False
 
     def mark(self, kind: Work, amount: float = 1.0) -> None:
-        """Report work done in this span: ``mark("samples", 64)``, or several
-        kinds at once, ``mark({"samples": 64, "tokens": 900})``. One mark is
-        one cut, however many kinds it reports. Never waits; once the span
-        or one it nests under has stopped, does nothing."""
+        """Record work this span has done, such as samples or tokens
+        processed. It is saved with the span in the run's log, beside the
+        span's energy.
+
+        Name the kind of work and how much: ``mark("samples", 64)``. Leave
+        out the amount to count one: ``mark("steps")``. Report several kinds
+        at once with a dict: ``mark({"samples": 64, "tokens": 900})``. Kinds
+        are free-form names of your choosing.
+
+        Marking is cheap and never waits. Each mark also brings the span's
+        measurement up to date at that moment, so marking often gives a
+        finer picture of where the energy went.
+
+        Once the span has stopped, or a span it sits inside has stopped,
+        a mark does nothing.
+
+        Raises:
+            TypeError: ``kind`` is neither a name nor a dict.
+        """
         pairs = work_pairs(kind, amount)
         if not self._closed:
             self._native.mark(self.id, pairs)
 
     def stop(self, work: Optional[Dict[str, float]] = None) -> None:
-        """Stop the span, with the work it did. Once it or a span it nests
-        under has stopped, does nothing."""
+        """End the span. A ``with`` block or decorated function does this
+        for you; call it yourself only for a span you ``start()``ed.
+
+        ``work`` optionally reports work as ``mark`` does, as a dict:
+        ``stop({"samples": 64})``. Stopping a span also ends any spans still
+        open inside it. Stopping again, or after a span it sits inside has
+        stopped, does nothing.
+        """
         if self._closed:
             return
         self._stopped = True
@@ -186,9 +253,13 @@ class RunningSpan:
 
 
 class EpochSpan(RunningSpan):
-    """The open epoch. Mark it as any span; end it with ``epoch_end()``."""
+    """The current epoch, as ``tracker.current_span()`` returns it outside
+    any other span. Mark it like any span; end it with
+    ``tracker.epoch_end()``, not ``stop()``."""
 
     def stop(self, work: Optional[Dict[str, float]] = None) -> None:
+        """Raises ``RuntimeError``: end an epoch with ``tracker.epoch_end()``,
+        which also counts it towards ``epochs`` and the prediction."""
         raise RuntimeError("an epoch ends with tracker.epoch_end(), not stop()")
 
     def _end(self) -> None:

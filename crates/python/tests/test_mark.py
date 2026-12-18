@@ -6,6 +6,7 @@ import os
 import signal
 import threading
 import time
+import tracemalloc
 
 import pytest
 from conftest import PINNED
@@ -519,3 +520,143 @@ def test_a_decorated_async_generator_is_a_span_per_run_of_its_body(tmp_path):
     reads = started(lines, "read")
     assert len(reads) == 3
     assert marks(lines) == [(reads[0], [("samples", 0.0)]), (reads[1], [("samples", 1.0)])]
+
+
+# AC/PY-87
+def test_an_exception_thrown_into_a_generator_is_handled_in_a_span(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        @tracker.span("read")
+        def batches():
+            try:
+                yield 1
+            except ValueError:
+                tracker.mark("recovered")
+                yield 2
+
+        gen = batches()
+        assert next(gen) == 1
+        assert gen.throw(ValueError("skip")) == 2
+
+    lines = record(tmp_path)
+    reads = started(lines, "read")
+    assert len(reads) == 2
+    assert marks(lines) == [(reads[1], [("recovered", 1.0)])]
+
+
+# AC/PY-20
+# AC/PY-87
+def test_a_generator_raising_ends_its_span_and_the_error_reaches_the_caller(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        @tracker.span("read")
+        def batches():
+            yield 1
+            raise KeyError("broken")
+
+        gen = batches()
+        next(gen)
+        with pytest.raises(KeyError):
+            next(gen)
+        assert tracker.current_span() is None
+
+    lines = record(tmp_path)
+    assert stopped(lines) == started(lines, "read")
+
+
+# AC/PY-87
+def test_a_closed_async_generator_runs_its_cleanup_in_a_span(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        @tracker.span("read")
+        async def batches():
+            try:
+                yield 1
+                yield 2
+            finally:
+                tracker.mark("closed")
+
+        async def main():
+            gen = batches()
+            assert await gen.__anext__() == 1
+            await gen.aclose()
+
+        asyncio.run(main())
+
+    lines = record(tmp_path)
+    reads = started(lines, "read")
+    assert len(reads) == 2
+    assert marks(lines) == [(reads[1], [("closed", 1.0)])]
+
+
+# AC/PY-23
+# AC/PY-87
+def test_a_generator_resumed_after_tracking_stopped_runs_untracked(tmp_path):
+    tracker = CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED)
+
+    @tracker.span("read")
+    def batches():
+        yield 1
+        yield 2
+
+    gen = batches()
+    next(gen)
+    tracker.stop()
+    assert next(gen) == 2
+
+    assert len(started(record(tmp_path), "read")) == 1
+
+
+# AC/PY-17
+# AC/PY-18
+# AC/PY-83
+def test_a_span_closed_by_its_parent_reaches_the_engine_no_more(tmp_path, capsys):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        outer = tracker.span("outer").start()
+        inner = tracker.span("inner").start()
+        outer.stop()
+        inner.mark("lost")
+        inner.stop({"samples": 1})
+        inner.stop()
+
+    lines = record(tmp_path)
+    assert marks(lines) == []
+    assert stopped(lines) == [span_ids(lines)["outer"]]
+    assert "refused" not in capsys.readouterr().out
+
+
+# AC/PY-24
+# AC/PY-82
+def test_many_spans_started_by_hand_hold_no_memory():
+    with CarbonTracker(verbose=0, **PINNED) as tracker:
+        span = tracker.span("step")
+
+        def overlap(n):
+            # Each span starts before the last one stops, out of order.
+            previous = span.start()
+            for _ in range(n):
+                current = span.start()
+                previous.stop()
+                previous = current
+            previous.stop()
+
+        overlap(500)
+        tracemalloc.start()
+        before, _ = tracemalloc.get_traced_memory()
+        overlap(5_000)
+        after, _ = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+
+    assert after - before < 100_000, f"grew by {after - before} bytes"
+
+
+# AC/PY-84
+def test_a_span_of_another_tracker_hides_nothing_once_stopped(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path / "a", **PINNED) as a:
+        with CarbonTracker(verbose=0, log_dir=tmp_path / "b", **PINNED) as b:
+            x = a.span("x").start()
+            y = b.span("y").start()
+            x.stop()
+            assert a.current_span() is None and b.current_span() is y
+            y.stop()
+            assert b.current_span() is None
