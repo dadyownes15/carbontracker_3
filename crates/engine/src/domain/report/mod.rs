@@ -11,6 +11,8 @@ use crate::domain::source::SourceId;
 
 pub use session::SessionReport;
 pub use span::SpanReport;
+pub(crate) use session::session_report;
+pub(crate) use span::{ReportInput, span_report};
 
 /// Something a report must say out loud rather than quietly print a number.
 /// Its sources are named by id, in id order: the report's `sources` and

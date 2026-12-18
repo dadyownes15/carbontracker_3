@@ -1,7 +1,7 @@
 //! How the engine reads its providers on real threads, through the public
 //! API: reads that hang, panic or return out of order, on worker threads of
-//! their own. What depends only on timing (policies, cooldowns, the watchdog,
-//! how long a finish waits) is checked exactly in the crate's `tests::engine`;
+//! their own. What depends only on timing (coverage, cooldowns, the watchdog,
+//! how long a finish waits) is checked exactly on the tracker state;
 //! the bounds here leave seconds of slack, so a busy host cannot break them.
 
 use std::collections::BTreeMap;
@@ -174,7 +174,6 @@ fn config() -> TrackerConfig {
         readout_interval: Duration::from_secs(60),
         fetch: FetchPolicy {
             timeout: TIMEOUT,
-            ..FetchPolicy::default()
         },
         ..TrackerConfig::default()
     }
@@ -182,7 +181,7 @@ fn config() -> TrackerConfig {
 
 /// A config whose reads time out after `timeout`.
 fn timing_out(timeout: Duration) -> TrackerConfig {
-    TrackerConfig { fetch: FetchPolicy { timeout, ..config().fetch }, ..config() }
+    TrackerConfig { fetch: FetchPolicy { timeout }, ..config() }
 }
 
 fn sources_of(power_provider: Test, grid_provider: Test) -> Sources {
@@ -236,7 +235,7 @@ async fn observed(events: &mut Subscription) -> BTreeMap<SourceId, Vec<Observati
 #[tokio::test]
 async fn a_read_that_hangs_delays_nothing_else() {
     // Waiting on the hung read would take at least the timeout, 5 s; the
-    // bounds below are 1 s. What happens at the timeout is `tests::engine`'s.
+    // bounds below are 1 s. What happens at the timeout is the core's.
     let (hanging, release) = Test::new(POWER, Behaviour::Answer).blocking();
     let (tracker, mut events) = subscribed(hanging, Test::new(GRID, Behaviour::Answer), config());
     let bound = Duration::from_secs(1);
@@ -284,14 +283,10 @@ async fn a_panicking_provider_is_retired_alone() {
     let observed = observed(&mut events).await;
     let power = &observed[&source(POWER)];
     let panicked = Observation::Failed(Failure::Panicked("the driver exploded".to_owned()));
-    // Requests out when the read panicked fail with it; later ones are retired.
-    assert!(!power.is_empty());
-    assert!(
-        power.iter().all(|o| *o == panicked || *o == Observation::Failed(Failure::Retired)),
-        "{power:?}"
-    );
-    // The grid skips, so a request that finds its read still out on a slow
-    // host is `Skipped`. Nothing of the panic reaches it.
+    // The read that panicked lands with it; the provider is never read again,
+    // so nothing later is announced for it (AC/MEAS-103).
+    assert_eq!(power, &vec![panicked]);
+    // Nothing of the panic reaches the other provider.
     let grid = &observed[&source(GRID)];
     assert!(grid.iter().any(|o| matches!(o, Observation::Samples(_))), "the grid was read: {grid:?}");
     assert!(
@@ -349,13 +344,36 @@ async fn a_provider_out_on_an_abandoned_read_is_dropped_when_it_returns() {
     );
 }
 
+/// AC/TST-40, AC/ENG-27, AC/MEAS-56, AC/MEAS-96: a read that hangs holds
+/// `finish()` no longer than its timeout. The specification's bound is
+/// `max(cooldown, timeout) + timeout`, 0.4 s here; the test allows 2 s.
+#[tokio::test]
+async fn a_hung_read_does_not_hold_finish_past_its_timeout() {
+    let (hanging, release) = Test::new(POWER, Behaviour::Answer).blocking();
+    let threads = hanging.threads.clone();
+    let tracker = tracker_with(hanging, Test::new(GRID, Behaviour::Answer), timing_out(Duration::from_millis(200)));
+
+    let began = Instant::now();
+    let span = tracker.start_span("work", None, SourceSelection::All);
+    tracker.stop_span(span, Work::default());
+    tokio::time::timeout(WAIT, tracker.finish())
+        .await
+        .expect("finish returns while the read hangs")
+        .expect("the session finishes");
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(2), "finish waited {took:?} on a hung read");
+    assert!(threads.of("drop").is_empty(), "the provider is still out on its read");
+
+    release.send(()).unwrap();
+    threads.wait_for("drop");
+}
+
 /// AC/ENG-2, AC/MEAS-38
 #[test]
 fn a_zero_timeout_or_a_policy_for_an_unknown_provider_is_refused() {
     let zero = TrackerConfig {
         fetch: FetchPolicy {
             timeout: Duration::ZERO,
-            ..FetchPolicy::default()
         },
         ..config()
     };
@@ -367,24 +385,6 @@ fn a_zero_timeout_or_a_policy_for_an_unknown_provider_is_refused() {
     let mut sources = Sources::new();
     sources.add_provider(POWER, Test::new(POWER, Behaviour::Answer), [(source(POWER), power())]).unwrap();
     assert_eq!(start(sources, no_interval).err(), Some(ConfigError::ZeroReadoutInterval));
-
-    let mut unknown = config();
-    unknown
-        .fetch
-        .providers
-        .insert(ProviderId(99), carbontracker::UnreadyActions::SKIP);
-    let mut sources = Sources::new();
-    sources
-        .add_provider(
-            POWER,
-            Test::new(POWER, Behaviour::Answer),
-            [(source(POWER), power())],
-        )
-        .unwrap();
-    assert_eq!(
-        start(sources, unknown).err(),
-        Some(ConfigError::UnknownProvider(ProviderId(99)))
-    );
 }
 
 /// AC/ENG-28
@@ -414,25 +414,25 @@ async fn dropping_every_handle_ends_the_session_with_no_report() {
 
 /// AC/MEAS-96
 #[tokio::test]
-async fn under_queue_a_failed_read_answers_its_request() {
+async fn a_failed_read_covers_its_cuts_and_is_not_retried() {
     let failing = Test::new(POWER, Behaviour::Fail);
     let reads = Arc::clone(&failing.reads);
     let mut sources = Sources::new();
     sources.add_provider(POWER, failing, [(source(POWER), power())]).unwrap();
     sources.add_provider(GRID, Test::new(GRID, Behaviour::Answer), [(source(GRID), grid())]).unwrap();
     // A timeout no busy host reaches, so every read answers for itself.
-    let config = TrackerConfig { fetch: FetchPolicy { timeout: Duration::from_secs(5), ..config().fetch }, ..config() };
+    let config = TrackerConfig { fetch: FetchPolicy { timeout: Duration::from_secs(5) }, ..config() };
     let (tracker, mut events) = start_subscribed(sources, config).expect("a valid config");
 
     let span = tracker.start_span("work", None, SourceSelection::All);
     tracker.stop_span(span, Work::default());
     let began = Instant::now();
     tracker.finish().await.expect("the session finishes");
-    // A retried request would hold finish for its retry window.
+    // A retried read would hold finish for its retry window.
     assert!(began.elapsed() < Duration::from_secs(1), "nothing waited on a failed read: {:?}", began.elapsed());
 
-    // The opening cut, the start, the stop and the finish each send at most one.
-    assert!(reads.load(Ordering::SeqCst) <= 4, "no request was sent again: {} reads", reads.load(Ordering::SeqCst));
+    // The opening cut, the start, the stop and the finish each start at most one.
+    assert!(reads.load(Ordering::SeqCst) <= 4, "no read was retried: {} reads", reads.load(Ordering::SeqCst));
     let power = &observed(&mut events).await[&source(POWER)];
     assert!(power.iter().all(|o| matches!(o, Observation::Failed(Failure::Provider(_)))), "{power:?}");
 }

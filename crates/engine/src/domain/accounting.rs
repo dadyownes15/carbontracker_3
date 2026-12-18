@@ -350,6 +350,18 @@ mod segment_tests {
         assert!(close(measure(&catalog, &skipped, &s).energy.get(), 24.0));
     }
 
+    /// AC/MEAS-75: a `Total` series with one sample cannot be read, so it
+    /// measures nothing over a segment and is billed to no one, not even
+    /// the root.
+    #[test]
+    fn a_total_with_one_sample_measures_nothing_and_bills_no_one() {
+        let catalog = catalog();
+        let store = store(&[(gpu(), &[(1_000, 500.0)]), (se3(), &[(0, 40.0)])]);
+        let s = segment(gpu(), 0, 2_000, &[0, 1]);
+        assert_eq!(measure(&catalog, &store, &s).energy.get(), 0.0);
+        assert!(bill(&catalog, &store, &s, pue(1.0)).is_empty(), "nothing billed, not even to the root");
+    }
+
     /// AC/PROF-4
     #[test]
     fn a_sliver_bills_its_width() {

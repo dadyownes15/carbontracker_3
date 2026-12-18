@@ -50,16 +50,18 @@ pub(crate) enum TrackerCommand {
     },
 }
 
-/// Asks for a report, answered once its [Need] is met. Every query is about
-/// the present: what has been settled is announced, never asked for again.
+/// Asks for a report. Every query is about the present: what has been
+/// settled is announced, never asked for again.
 pub enum TrackerQuery {
-    /// An open span's report so far. A closed span is refused at once: its
-    /// report is its [TrackerEvent::SpanSettled].
+    /// An open span's report so far: everything it was active in that ended
+    /// by `at`. A closed span is refused at once: its report is its
+    /// [TrackerEvent::SpanSettled].
     SpanReport {
         span: SpanId,
         at: Timestamp,
         reply: Reply<SpanReport>,
     },
+    /// The session's report so far: everything that ended by `at`.
     SessionStats {
         at: Timestamp,
         reply: Reply<SessionReport>,
@@ -88,26 +90,6 @@ pub enum TrackerError {
     /// The tracker has stopped, so nothing can be sent or answered.
     #[error("the tracker has stopped")]
     Closed,
-}
-
-impl TrackerQuery {
-    /// What this query needs before it can be answered.
-    pub(crate) fn need(&self) -> Need {
-        match self {
-            TrackerQuery::SpanReport { span, .. } => Need::Settled(vec![*span]),
-            // The session answers with what has been accounted so far: every
-            // cut touches the root, so waiting for it could wait forever.
-            TrackerQuery::SessionStats { .. } | TrackerQuery::Catalog { .. } => Need::Nothing,
-        }
-    }
-}
-
-/// What a [TrackerQuery] needs before it can be answered.
-pub(crate) enum Need {
-    /// Can be answered at once.
-    Nothing,
-    /// Every listed span is settled; see [Session::is_settled].
-    Settled(Vec<SpanId>),
 }
 
 /// Something the tracker announces to every subscriber without being asked.

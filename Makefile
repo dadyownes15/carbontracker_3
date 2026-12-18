@@ -8,8 +8,6 @@ ifneq ($(wildcard .venv/bin),)
 export PATH := $(CURDIR)/.venv/bin:$(PATH)
 endif
 
-QUICKCHECK_CASES ?= 200
-
 .PHONY: help
 help: ## Show the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -25,9 +23,8 @@ lint: ## Clippy over the workspace, warnings as errors
 	cargo clippy --workspace --all-targets -- -D warnings
 
 .PHONY: test
-test: no-bless ## Rust tests, and the QuickCheck counterexamples replayed
+test: no-bless ## Rust tests, the generated sessions included
 	cargo test --workspace
-	cargo test -p carbontracker --features replay --test replay_cases
 
 .PHONY: build-dev
 build-dev: ## Build the Python package into the active environment
@@ -42,11 +39,9 @@ wheel: ## Build the Python wheel into dist/
 test-python: no-bless ## Python tests against the installed package
 	cd crates/python/tests && pytest -q
 
-.PHONY: quickcheck
-quickcheck: ## Generated programs through the engine (needs cabal)
-	@if ! command -v cabal >/dev/null 2>&1; then echo "quickcheck: skipped (no cabal)"; exit 0; fi; \
-	cargo build -q -p carbontracker --features replay --bins && \
-	cd quickcheck && QUICKCHECK_CASES=$(QUICKCHECK_CASES) cabal test -v0 --test-show-details=direct
+.PHONY: model
+model: ## Many more generated sessions through the tracker state
+	PROPTEST_CASES=100000 cargo test --release -p carbontracker --lib state::model
 
 .PHONY: review
 review: ## Every printout, for a person to read
@@ -69,4 +64,4 @@ python:
 	else echo "python: skipped (no maturin)"; fi
 
 .PHONY: all
-all: lint test python quickcheck review ## Everything offline and deterministic
+all: lint test python review ## Everything offline and deterministic

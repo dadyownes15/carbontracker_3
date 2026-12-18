@@ -1,10 +1,9 @@
 //! How a tracker runs. What it measures is the provider registry's business;
 //! see [ProbeConfig](crate::ProbeConfig).
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::domain::{PowerUsageEffectiveness, ProviderId, UnreadyActions};
+use crate::domain::PowerUsageEffectiveness;
 
 /// How a tracker runs, checked by [start](crate::start).
 #[derive(Debug, Clone)]
@@ -18,28 +17,23 @@ pub struct TrackerConfig {
     pub pue: PowerUsageEffectiveness,
     /// Which events the tracker announces.
     pub announce: Announcements,
-    /// How long a read may take, and what each provider does while unready.
+    /// How long a read may take.
     pub fetch: FetchPolicy,
 }
 
-/// How providers are read: the timeout every read is held to, and what each
-/// provider does with a request while unready.
+/// How providers are read: the timeout every read is held to. Whether a cut
+/// waits for a read is decided by what the provider serves: power waits,
+/// the intensity holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchPolicy {
     /// How long a read may take before it is abandoned. 10 s by default;
     /// above zero.
     pub timeout: Duration,
-    /// What each provider does while unready. A provider left out queues on
-    /// both if it serves power, and skips on both if it serves the intensity.
-    pub providers: BTreeMap<ProviderId, UnreadyActions>,
 }
 
 impl Default for FetchPolicy {
     fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(10),
-            providers: BTreeMap::new(),
-        }
+        Self { timeout: Duration::from_secs(10) }
     }
 }
 
@@ -79,9 +73,6 @@ pub enum ConfigError {
     ZeroReadoutInterval,
     #[error("the fetch timeout must be above zero")]
     ZeroFetchTimeout,
-    /// The fetch policy names a provider the sources do not have.
-    #[error("the fetch policy names provider {0:?}, which the sources do not have")]
-    UnknownProvider(ProviderId),
 }
 
 /// Which events the tracker announces. One that is off costs nothing: its

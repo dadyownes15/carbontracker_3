@@ -7,10 +7,7 @@ mod domain;
 mod ports;
 mod sources;
 mod start;
-
-/// The pure replay the QuickCheck suite drives; see `quickcheck/`.
-#[cfg(feature = "replay")]
-pub mod replay;
+mod state;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +19,7 @@ pub use config::{Announcements, ConfigError, FetchPolicy, TrackerConfig};
 pub use start::{start, start_subscribed};
 
 // The provider port: what a provider registry builds and a tracker reads.
-pub use domain::{ActionWhenUnready, Cooldown, Failure, Observation, Skip, UnreadyActions};
+pub use domain::{Cooldown, Failure, Observation, Skip};
 pub use ports::outbound::{Provider, ProviderResponse, Reading};
 pub use sources::{Sources, SourcesError};
 
