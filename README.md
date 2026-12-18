@@ -253,7 +253,7 @@ Started (UTC)     Run                 Duration         Energy      CO2eq  Ended
 
 Total (2 runs)                         0:00:06  0.0000820 kWh  0.00984 g
 
-The training of models in this work is estimated to use 0.0000820 kWh of electricity contributing to 0.00000984 kg of CO2eq. This is equivalent to 0.0000921 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
+The computation in this work is estimated to use 0.0000820 kWh of electricity contributing to 0.00000984 kg of CO2eq. This is equivalent to 0.0000921 km travelled by car. Measured by carbontracker (https://github.com/saintslab/carbontracker).
 ```
 
 From Python:

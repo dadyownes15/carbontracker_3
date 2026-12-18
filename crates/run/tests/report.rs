@@ -445,7 +445,7 @@ fn the_tables_and_csv_name_each_unit() {
 
     assert_eq!(
         citation(&mixed.total()),
-        "The training of models in this work is estimated to use 2.00 kWh of electricity contributing to \
+        "The computation in this work is estimated to use 2.00 kWh of electricity contributing to \
          0.0400 kg of CO2 and 0.612 kg of CO2eq. This is equivalent to 5.73 km travelled by car. \
          Measured by carbontracker (https://github.com/saintslab/carbontracker)."
     );

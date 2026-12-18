@@ -135,11 +135,12 @@ pub fn spans_csv(report: &Report) -> String {
     csv
 }
 
-/// carbontracker 2.4.7's sentence for a paper, over `total`: one clause per
+/// The sentence for a paper, over `total`, in 2.4.7's form but naming no
+/// workload ("The computation", not "The training of models"): one clause per
 /// unit, each naming what it counts.
 pub fn citation(total: &Total) -> String {
     let mut sentence = format!(
-        "The training of models in this work is estimated to use {} kWh of electricity",
+        "The computation in this work is estimated to use {} kWh of electricity",
         significant(total.energy_kwh)
     );
     let clauses: Vec<String> = total
@@ -409,7 +410,7 @@ mod tests {
         let total = Total { runs: 1, duration_s: 1.0, energy_kwh: 1.5, emissions_g: Default::default(), without_emissions: 1 };
         assert_eq!(
             citation(&total),
-            "The training of models in this work is estimated to use 1.50 kWh of electricity. \
+            "The computation in this work is estimated to use 1.50 kWh of electricity. \
              Measured by carbontracker (https://github.com/saintslab/carbontracker)."
         );
     }

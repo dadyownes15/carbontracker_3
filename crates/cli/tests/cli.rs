@@ -606,7 +606,7 @@ fn report_sums_the_runs_in_a_folder_on_stdout() {
     let stdout = stdout(&run);
     assert!(stdout.contains("exited 0") && stdout.contains("exited 4"), "{stdout}");
     assert!(stdout.contains("Total (2 runs)"), "{stdout}");
-    assert!(stdout.contains("The training of models in this work is estimated to use"), "{stdout}");
+    assert!(stdout.contains("The computation in this work is estimated to use"), "{stdout}");
 }
 
 /// AC/FE-26, AC/FE-62

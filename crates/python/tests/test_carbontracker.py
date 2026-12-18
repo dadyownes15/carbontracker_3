@@ -1236,4 +1236,4 @@ def test_the_2_4_7_parser_keeps_its_names(tmp_path, capsys):
     assert (energy, co2eq) == pytest.approx((total.energy_kwh, total.emissions_g))
     assert "km travelled by car" in equivalents
     parser.print_aggregate(tmp_path)
-    assert capsys.readouterr().out.startswith("The training of models in this work is estimated to use")
+    assert capsys.readouterr().out.startswith("The computation in this work is estimated to use")
