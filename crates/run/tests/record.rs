@@ -117,6 +117,10 @@ fn catalog() -> CatalogReport {
 }
 
 fn epoch(id: usize, kwh: f64, grams: f64) -> TrackerEvent {
+    epoch_warning(id, kwh, grams, Vec::new())
+}
+
+fn epoch_warning(id: usize, kwh: f64, grams: f64, warnings: Vec<ReportWarning>) -> TrackerEvent {
     TrackerEvent::SpanSettled {
         report: Arc::new(SpanReport {
             span_id: SpanId::new(id),
@@ -128,7 +132,7 @@ fn epoch(id: usize, kwh: f64, grams: f64) -> TrackerEvent {
             intensities: HashMap::new(),
             duration: Duration::from_secs(60),
             samples: HashMap::from([(cpu(), 60)]),
-            warnings: Vec::new(),
+            warnings,
             selection: SourceSelection::All,
         }),
     }
@@ -297,7 +301,7 @@ fn python_monitored() -> String {
             work: Work::default(),
             at: t(122),
         },
-        epoch(3, 0.0103, 1.55),
+        epoch_warning(3, 0.0103, 1.55, vec![ReportWarning::MixedWork, ReportWarning::WorkAtStart]),
     ] {
         sink.event(&event).unwrap();
     }
@@ -513,6 +517,12 @@ fn the_current_golden_reads_back_as_what_the_run_was_given() {
     assert!(lines.contains(&&record::Line::Gap {}));
     let outcome = lines.iter().find_map(|line| if let record::Line::Outcome(outcome) = line { Some(outcome) } else { None });
     assert_eq!(outcome.map(|outcome| (outcome.ended, outcome.epochs_done)), Some((record::Ended::Monitored, Some(2))));
+    let weighed = lines.iter().find_map(|line| match line {
+        record::Line::SpanSettled(settled) if !settled.warnings.is_empty() => Some(&settled.warnings),
+        _ => None,
+    });
+    let kinds: Vec<record::WarningKind> = weighed.expect("epoch 3 warns").iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [record::WarningKind::MixedWork, record::WarningKind::WorkAtStart]);
     let record::Line::Session(session) = lines.last().unwrap() else { panic!() };
     assert_eq!(
         session.warnings,

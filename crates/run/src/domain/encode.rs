@@ -281,6 +281,8 @@ fn warning(warning: &ReportWarning) -> record::Warning {
         ReportWarning::HeldIntensity { sources } => (record::WarningKind::HeldIntensity, None, sources.as_slice()),
         ReportWarning::Estimated { sources } => (record::WarningKind::Estimated, None, sources.as_slice()),
         ReportWarning::NoSelectedSources => (record::WarningKind::NoSelectedSources, None, [].as_slice()),
+        ReportWarning::MixedWork => (record::WarningKind::MixedWork, None, [].as_slice()),
+        ReportWarning::WorkAtStart => (record::WarningKind::WorkAtStart, None, [].as_slice()),
     };
     record::Warning { kind, samples, sources: sources.iter().map(ToString::to_string).collect() }
 }
@@ -492,9 +494,12 @@ mod tests {
         ] {
             assert_eq!(warning(&given), expected);
         }
-        assert_eq!(
-            warning(&ReportWarning::NoSelectedSources),
-            record::Warning { kind: record::WarningKind::NoSelectedSources, samples: None, sources: Vec::new() }
-        );
+        for (given, kind) in [
+            (ReportWarning::NoSelectedSources, record::WarningKind::NoSelectedSources),
+            (ReportWarning::MixedWork, record::WarningKind::MixedWork),
+            (ReportWarning::WorkAtStart, record::WarningKind::WorkAtStart),
+        ] {
+            assert_eq!(warning(&given), record::Warning { kind, samples: None, sources: Vec::new() });
+        }
     }
 }

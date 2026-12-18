@@ -122,6 +122,12 @@ pub fn report_warning(
         ReportWarning::NoSelectedSources => "this span selected sources that nothing on this host \
              resolved, so its totals are zero rather than unmeasured"
             .to_owned(),
+        ReportWarning::MixedWork => "this span shared a segment with spans weighing another kind \
+             of work, so that segment was shared evenly, not by work"
+            .to_owned(),
+        ReportWarning::WorkAtStart => "work was reported at the instant this span started, where \
+             none of its time ends, and was ignored"
+            .to_owned(),
     }
 }
 
@@ -249,6 +255,8 @@ mod tests {
             "part of this total is an estimate, not measured on this machine: assumed world-average grid"
         );
         assert!(text(ReportWarning::NoSelectedSources).starts_with("this span selected sources that nothing"));
+        assert!(text(ReportWarning::MixedWork).starts_with("this span shared a segment with spans weighing another"));
+        assert!(text(ReportWarning::WorkAtStart).starts_with("work was reported at the instant this span started"));
     }
 
     /// AC/PROV-53
