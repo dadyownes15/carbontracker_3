@@ -220,18 +220,20 @@ impl Tracker {
     }
 
     /// Open a span billing `domains` or `sources` (ids from `sources()`),
-    /// else every source. Never waits.
-    #[pyo3(signature = (name, parent=None, *, domains=None, sources=None))]
+    /// else every source, weighed by the work kind `weigh` if given. Never
+    /// waits.
+    #[pyo3(signature = (name, parent=None, *, domains=None, sources=None, weigh=None))]
     fn start_span(
         &self,
         name: &str,
         parent: Option<usize>,
         domains: Option<Vec<String>>,
         sources: Option<Vec<String>>,
+        weigh: Option<String>,
     ) -> PyResult<usize> {
         let selection = self.selection(domains, sources)?;
         let paced = self.paced_for(&selection);
-        self.open_span(name, parent, selection, paced)
+        self.open_span(name, parent, selection, weigh.as_deref(), paced)
     }
 
     /// Report work on an open span, one kind or several: one mark, so one
@@ -252,7 +254,8 @@ impl Tracker {
     /// fresh or ready, start, then wait for the reads the start asked for. Returns the
     /// span, the seconds waited before and after its start, and the sources
     /// whose read came late.
-    #[pyo3(signature = (name, parent=None, *, domains=None, sources=None))]
+    #[pyo3(signature = (name, parent=None, *, domains=None, sources=None, weigh=None))]
+    #[allow(clippy::too_many_arguments)]
     fn start_span_paced(
         &self,
         py: Python<'_>,
@@ -260,6 +263,7 @@ impl Tracker {
         parent: Option<usize>,
         domains: Option<Vec<String>>,
         sources: Option<Vec<String>>,
+        weigh: Option<String>,
     ) -> PyResult<(usize, f64, f64, Vec<String>)> {
         let selection = self.selection(domains, sources)?;
         let paced = self.paced_for(&selection);
@@ -270,7 +274,7 @@ impl Tracker {
         let before = began.elapsed().as_secs_f64();
         let cut = Instant::now();
         let read: Paced = paced.iter().filter(|(source, ..)| plan.read.contains(source)).copied().collect();
-        let span = self.open_span(name, parent, selection, paced)?;
+        let span = self.open_span(name, parent, selection, weigh.as_deref(), paced)?;
         let deadline = Instant::now() + self.fetch_timeout;
         let late = py.detach(|| self.await_fresh(span, &read, after, deadline));
         Ok((span, before, cut.elapsed().as_secs_f64(), late.iter().map(ToString::to_string).collect()))
@@ -361,9 +365,21 @@ impl Tracker {
         })
     }
 
-    /// Start a span on `selection` and keep its `paced` sources until it stops.
-    fn open_span(&self, name: &str, parent: Option<usize>, selection: SourceSelection, paced: Paced) -> PyResult<usize> {
-        let span = self.with_run(|run| run.start_span(name, parent.map(SpanId::new), selection).get())?;
+    /// Start a span on `selection`, weighed by `weigh` if given, and keep
+    /// its `paced` sources until it stops.
+    fn open_span(
+        &self,
+        name: &str,
+        parent: Option<usize>,
+        selection: SourceSelection,
+        weigh: Option<&str>,
+        paced: Paced,
+    ) -> PyResult<usize> {
+        let under = parent.map(SpanId::new);
+        let span = self.with_run(|run| match weigh {
+            Some(kind) => run.start_weighing_span(name, under, selection, kind).get(),
+            None => run.start_span(name, under, selection).get(),
+        })?;
         self.open.opened(span, parent, paced);
         Ok(span)
     }

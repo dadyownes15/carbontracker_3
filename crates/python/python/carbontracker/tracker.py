@@ -332,7 +332,7 @@ class CarbonTracker:
         except Exception as e:
             self._handle_error(e)
 
-    def span(self, name: str, parent: Optional[RunningSpan] = None, *, sources=None) -> Span:
+    def span(self, name: str, parent: Optional[RunningSpan] = None, *, sources=None, weigh: Optional[str] = None) -> Span:
         """New in 3.0.0. Measure part of your code under a name of its own.
 
         The report shows each span's energy and emissions separately. Use
@@ -367,16 +367,25 @@ class CarbonTracker:
                 (``"cpu"``, ``"gpu"``, ``"ram"``, ``"ane"``, ``"system"``) or
                 ``Source``s from ``tracker.sources``, one or a list. Naming a
                 kind this machine lacks measures nothing, without an error.
+            weigh: a kind of work, such as ``"tokens"``. Where this span runs
+                at the same time as others weighing the same kind, they share
+                each device by the work of that kind each marks, not evenly.
+                It applies to every ``with``, call and ``start()`` of the span.
 
         Raises:
-            ValueError: for the name ``"epoch"``, or an invalid ``sources``,
-                whatever ``ignore_errors`` says.
+            ValueError: for the name ``"epoch"``, an invalid ``sources``, or
+                an empty ``weigh``, whatever ``ignore_errors`` says.
+            TypeError: ``weigh`` is not a string.
             RuntimeError: on starting, once tracking has stopped. A decorated
                 function then runs untracked instead.
         """
         if name == EPOCH:
             raise ValueError(f"{EPOCH!r} is the epochs' span name; choose another")
-        return Span(self, name, parent, self._selection(sources))
+        if weigh is not None and not isinstance(weigh, str):
+            raise TypeError(f"weigh names a kind of work, such as 'tokens', not {type(weigh).__name__}")
+        if weigh == "":
+            raise ValueError("weigh names a kind of work, such as 'tokens'; it cannot be empty")
+        return Span(self, name, parent, self._selection(sources), weigh)
 
     def mark(self, kind: Work, amount: float = 1.0) -> None:
         """New in 3.0.0. Record work done by the span currently open around
@@ -523,7 +532,13 @@ class CarbonTracker:
             raise refuse("mixes domain names and Sources")
         raise refuse("holds something that is neither a domain name nor a Source")
 
-    def _start_span(self, name: str, parent: Optional[RunningSpan], selection: Dict[str, List[str]]) -> RunningSpan:
+    def _start_span(
+        self,
+        name: str,
+        parent: Optional[RunningSpan],
+        selection: Dict[str, List[str]],
+        weigh: Optional[str] = None,
+    ) -> RunningSpan:
         if self._forked:
             return untracked(self, name)
         if not self._tracking:
@@ -531,9 +546,9 @@ class CarbonTracker:
         parent = parent or self.current_span()
         parent_id = parent.id if parent is not None else None
         if self._profiler is not None:
-            id = self._profiler.start(name, parent_id, selection)
+            id = self._profiler.start(name, parent_id, selection, weigh)
         else:
-            id = self._native.start_span(name, parent_id, **selection)
+            id = self._native.start_span(name, parent_id, **selection, weigh=weigh)
         return RunningSpan(self._native, self, id, name, parent)
 
     def _stop_span(self, id: int, work) -> None:

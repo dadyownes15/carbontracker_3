@@ -43,6 +43,20 @@ currently open around it instead.
 "Open around it" means in the same thread or asyncio task: a span opened in
 one thread is not seen from a new thread. An asyncio task does see the spans
 open where it was created.
+
+**Sharing by work.** Spans that run at the same time on one device share
+its energy evenly. Name a kind of work with ``weigh`` and spans weighing the
+same kind share it by the work each marks instead, say requests billed by
+the tokens each processed:
+
+    with tracker.span("request", weigh="tokens") as request:
+        reply = model(prompt)
+        request.mark("tokens", reply.tokens)
+
+A mark's work covers the time since the span's previous mark, or its start.
+A span weighing nothing keeps its even part. Spans weighing different kinds
+share evenly, and their reports warn. Work marked at the very instant a span
+starts covers no time, so it is ignored, and the report says so.
 """
 
 from __future__ import annotations
@@ -75,11 +89,20 @@ class Span:
     measurements by name: a span used in a loop shows its count, total,
     mean, minimum and maximum."""
 
-    def __init__(self, tracker, name: str, parent: Optional[RunningSpan], selection: Dict[str, List[str]]):
+    def __init__(
+        self,
+        tracker,
+        name: str,
+        parent: Optional[RunningSpan],
+        selection: Dict[str, List[str]],
+        weigh: Optional[str] = None,
+    ):
         self._tracker = tracker
         self.name = name
         self._parent = parent
         self._selection = selection
+        self.weigh = weigh
+        """The kind of work this span is weighed by, or ``None``."""
 
     def start(self) -> RunningSpan:
         """Open the span now and return it; call ``stop()`` on it when the
@@ -106,7 +129,7 @@ class Span:
         Raises:
             RuntimeError: tracking has already stopped.
         """
-        running = self._tracker._start_span(self.name, self._parent, self._selection)
+        running = self._tracker._start_span(self.name, self._parent, self._selection, self.weigh)
         running._previous = _open(_running.get())
         _running.set(running)
         return running
