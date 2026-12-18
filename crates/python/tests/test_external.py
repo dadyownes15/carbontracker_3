@@ -45,7 +45,7 @@ class PerOutputToken:
         return Estimate(energy_kwh=kwh, low_kwh=kwh * 0.5, high_kwh=kwh * 1.5)
 
 
-# AC/EXT-1, AC/EXT-36, AC/EXT-37, AC/EXT-39
+# AC/EXT-1, AC/EXT-8, AC/EXT-36, AC/EXT-37, AC/EXT-39
 def test_a_measurement_is_recorded_apart_and_summed_on_the_session_line(tmp_path):
     with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
         cluster = tracker.external_source("hendrix", intensity=Pinned(200.0), measured=True)
@@ -77,7 +77,7 @@ def test_a_measurement_is_recorded_apart_and_summed_on_the_session_line(tmp_path
     assert order.index("external_source") < order.index("external") < order.index("session")
 
 
-# AC/EXT-8, AC/EXT-10, AC/EXT-24
+# AC/EXT-7, AC/EXT-10, AC/EXT-24
 def test_an_estimator_turns_inputs_into_modelled_energy_with_its_range(tmp_path):
     per_token = PerOutputToken()
     with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:

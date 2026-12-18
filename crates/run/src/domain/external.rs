@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(entry.intensity_g_per_kwh, Some(200.0));
     }
 
-    // AC/EXT-7, AC/EXT-9, AC/EXT-24
+    // AC/EXT-7, AC/EXT-8, AC/EXT-9, AC/EXT-24
     #[test]
     fn measured_energy_is_labelled_measured_and_taken_as_reported() {
         let mut ledger = Ledger::default();
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(entry.span, Some(SpanId::new(3)));
     }
 
-    // AC/EXT-8, AC/EXT-10, AC/EXT-24
+    // AC/EXT-7, AC/EXT-10, AC/EXT-24
     #[test]
     fn inputs_at_an_estimated_source_are_modelled_with_the_estimators_range() {
         let (mut ledger, energy_from) = with_estimator("llm");
