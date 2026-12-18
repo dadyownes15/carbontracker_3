@@ -972,6 +972,11 @@ struct Billed {
     weighed: bool,
     /// ... and was accounted later than its providers covered it.
     waited_for_work: bool,
+    /// The input its providers covered it at: measured then, and counted by
+    /// queries from then on where its shares do not matter (AC/PROF-61).
+    measured: usize,
+    /// The span all its claimants nest in, and that span's ancestors.
+    common: Vec<SpanId>,
     /// Its whole bill, PUE included.
     usage: Use,
     samples: usize,
@@ -1143,8 +1148,16 @@ fn expected_bills(trace: &Trace, host: &Host) -> Vec<Billed> {
                     }
                 }
             }
-            // Accounted on what had landed by the time it was ready.
-            let (usage, samples) = billed_at(ready);
+            // Measured once covered, on what had landed then; only its
+            // shares wait for work (AC/PROF-61).
+            let (usage, samples) = billed_at(accounted);
+            let common = (claimants.iter())
+                .map(|&claimant| trace.ancestors(claimant))
+                .reduce(|mut common, theirs| {
+                    common.retain(|span| theirs.contains(span));
+                    common
+                })
+                .unwrap_or_default();
             Billed {
                 source: seg.source,
                 to: seg.to,
@@ -1155,6 +1168,8 @@ fn expected_bills(trace: &Trace, host: &Host) -> Vec<Billed> {
                 shares,
                 weighed,
                 waited_for_work: ready > accounted,
+                measured: accounted,
+                common,
                 active,
                 usage,
                 samples,
@@ -1984,7 +1999,8 @@ impl Driven {
             );
             let (stop, _) = record.closed.expect("settled spans closed");
             assert_span_report(report, &expected_report(trace, &bills, span, |bill| bill.accounted <= *settled, stop - record.opened));
-            let work = |w: &&ReportWarning| matches!(w, ReportWarning::MixedWork | ReportWarning::WorkAtStart);
+            let work =
+                |w: &&ReportWarning| matches!(w, ReportWarning::MixedWork | ReportWarning::WorkAtStart | ReportWarning::WorkPending { .. });
             let warned: Vec<ReportWarning> = report.warnings.iter().filter(work).cloned().collect();
             let expected = expected_work_warnings(trace, span);
             assert_eq!(warned, expected, "AC/PROF-58, AC/PROF-60: the warnings about {span:?}'s work");
@@ -2018,8 +2034,10 @@ impl Driven {
             let (answered, answer) = asked.answered.as_ref().expect("every query answered");
             // Everything that ended by its time, whenever it was cut, and no
             // more: the last of those to be accounted answers it (AC/PROF-34).
+            // A query never waits for work (AC/PROF-61): what it waits on
+            // is measured, not shared.
             let waits_on = |bill: &Billed| bill.to <= asked.at && bill.active.contains(&asked.span) && bill.placed <= *answered;
-            let due = bills.iter().filter(|bill| waits_on(bill)).map(|bill| bill.accounted).fold(asked.input, usize::max);
+            let due = bills.iter().filter(|bill| waits_on(bill)).map(|bill| bill.measured).fold(asked.input, usize::max);
             assert_eq!(
                 *answered,
                 due,
@@ -2033,10 +2051,33 @@ impl Driven {
             let end = record.closed.filter(|&(_, closed)| closed <= *answered).map_or(asked.at, |(at, _)| at);
             // Answered once the last segment it waits on is accounted: what
             // its input accounted after that comes later (AC/MEAS-81).
-            let counted = |bill: &Billed| bill.accounted < *answered || (bill.accounted == *answered && waits_on(bill));
+            let measured = |bill: &Billed| bill.measured < *answered || (bill.measured == *answered && waits_on(bill));
+            // Its share matters to the span: it claims it, or nests a
+            // claimant below the span they all nest in. Such a segment waiting
+            // for work is left out until it is shared (AC/PROF-61).
+            let depends = |bill: &Billed| {
+                bill.waited_for_work
+                    && !bill.common.contains(&asked.span)
+                    && (bill.claimants.iter()).any(|&c| c == asked.span || trace.ancestors(c).contains(&asked.span))
+            };
+            let pending = |bill: &Billed| depends(bill) && measured(bill) && bill.accounted > *answered;
+            let counted = |bill: &Billed| measured(bill) && !pending(bill);
             let expected = expected_report(trace, &bills, asked.span, counted, end.saturating_sub(record.opened));
+            let mut left_out: Vec<SourceId> =
+                bills.iter().filter(|bill| bill.active.contains(&asked.span) && pending(bill)).map(|bill| bill.source).collect();
+            left_out.sort();
+            left_out.dedup();
+            if !left_out.is_empty() {
+                self.seen.work_pending = 1;
+            }
             match answer {
-                Some(QueryAnswer::Span(report)) => assert_span_report(report, &expected),
+                Some(QueryAnswer::Span(report)) => {
+                    assert_span_report(report, &expected);
+                    let pending: Vec<&ReportWarning> =
+                        report.warnings.iter().filter(|w| matches!(w, ReportWarning::WorkPending { .. })).collect();
+                    let expected = if left_out.is_empty() { Vec::new() } else { vec![ReportWarning::WorkPending { sources: left_out }] };
+                    assert_eq!(pending, expected.iter().collect::<Vec<_>>(), "AC/PROF-62: what {:?}'s usage so far leaves out", asked.span);
+                }
                 Some(QueryAnswer::Session(report)) => assert_session_report(report, &expected),
                 None => unreachable!("checked when answered"),
             }
@@ -2767,6 +2808,8 @@ struct Seen {
     mixed_work: usize,
     /// Work of a span's kind was placed at the instant of its latest mark.
     same_instant: usize,
+    /// A usage so far left out a segment waiting for work.
+    work_pending: usize,
 }
 
 impl Seen {
@@ -2798,6 +2841,7 @@ impl Seen {
         self.work_at_start += other.work_at_start;
         self.mixed_work += other.mixed_work;
         self.same_instant += other.same_instant;
+        self.work_pending += other.work_pending;
     }
 }
 
@@ -2853,6 +2897,7 @@ fn the_generated_sessions_exercise_every_case_that_matters() {
         assert!(share(seen.work_at_start) > 0.06, "work at a span's start: {seen:?}");
         assert!(share(seen.mixed_work) > 0.05, "mixed kinds on a segment: {seen:?}");
         assert!(share(seen.same_instant) > 0.02, "work at the instant of a span's latest mark: {seen:?}");
+        assert!(share(seen.work_pending) > 0.02, "a usage so far leaving out a segment waiting for work: {seen:?}");
     });
 }
 

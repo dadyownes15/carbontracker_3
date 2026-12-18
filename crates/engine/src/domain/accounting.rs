@@ -122,18 +122,34 @@ pub fn share(segment: &Segment) -> Vec<(SpanId, f64)> {
 
 /// What each claimant is billed for `segment`: its share of the usage, scaled
 /// by `pue`.
+#[cfg(test)]
 pub fn bill(
     catalog: &SourceCatalog,
     sample_store: &SampleStore,
     segment: &Segment,
     pue: PowerUsageEffectiveness,
 ) -> Vec<(SpanId, Usage)> {
+    whole(catalog, sample_store, segment, pue).map_or_else(Vec::new, |whole| split(whole, segment))
+}
+
+/// What `segment` used in all, scaled by `pue`; `None` if its source has no
+/// sample to bill it from.
+pub fn whole(
+    catalog: &SourceCatalog,
+    sample_store: &SampleStore,
+    segment: &Segment,
+    pue: PowerUsageEffectiveness,
+) -> Option<Usage> {
     if segment.from < segment.to
         && TimeInterval::new(segment.from, segment.to).is_ok_and(|interval| sample_store.energy(segment.source, &interval).is_none())
     {
-        return Vec::new();
+        return None;
     }
-    let whole = measure(catalog, sample_store, segment) * pue.get();
+    Some(measure(catalog, sample_store, segment) * pue.get())
+}
+
+/// `whole` split among `segment`'s claimants by their shares.
+pub fn split(whole: Usage, segment: &Segment) -> Vec<(SpanId, Usage)> {
     share(segment).into_iter().map(|(span, share)| (span, whole * share)).collect()
 }
 

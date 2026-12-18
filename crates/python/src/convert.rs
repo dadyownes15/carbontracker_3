@@ -110,7 +110,10 @@ pub fn span<'py>(py: Python<'py>, report: &SpanReport, paced: &[SourceId]) -> Py
         .iter()
         .filter(|warning| match warning {
             ReportWarning::ThinCoverage { .. } => !paced.is_empty(),
-            ReportWarning::NoSelectedSources | ReportWarning::MixedWork | ReportWarning::WorkAtStart => true,
+            ReportWarning::NoSelectedSources
+            | ReportWarning::MixedWork
+            | ReportWarning::WorkAtStart
+            | ReportWarning::WorkPending { .. } => true,
             _ => false,
         })
         .map(|warning| presentation::report_warning(warning, &report.sources, &report.intensities))

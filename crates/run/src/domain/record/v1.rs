@@ -440,6 +440,9 @@ pub enum WarningKind {
     /// Work of the span's kind was reported at the instant it started, and
     /// was ignored.
     WorkAtStart,
+    /// A usage so far left out segments of the sources, still waiting for
+    /// work. Never on a final report, so no record carries it today.
+    WorkPending,
 }
 
 /// What wrote the record.
@@ -691,7 +694,7 @@ mod tests {
         round_trip(&every!(WarningKind:
             ThinCoverage => "thin_coverage", NoIntensity => "no_intensity", HeldIntensity => "held_intensity",
             Estimated => "estimated", NoSelectedSources => "no_selected_sources",
-            MixedWork => "mixed_work", WorkAtStart => "work_at_start"));
+            MixedWork => "mixed_work", WorkAtStart => "work_at_start", WorkPending => "work_pending"));
     }
 
     #[test]

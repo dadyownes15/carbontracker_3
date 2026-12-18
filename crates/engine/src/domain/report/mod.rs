@@ -41,6 +41,10 @@ pub enum ReportWarning {
     /// Work of the span's kind was reported at the instant it started, where
     /// none of its time ends, and was ignored (AC/PROF-60).
     WorkAtStart,
+    /// A usage so far leaves out segments of `sources` still waiting for the
+    /// work their claimants report (AC/PROF-61, AC/PROF-62). Never on a final
+    /// report.
+    WorkPending { sources: Vec<SourceId> },
 }
 
 /// The usage of the `counted` sources in `per_source`, added up.

@@ -64,6 +64,32 @@ impl Ledgers {
         }
     }
 
+    /// Add a segment shared by work before its shares are known (AC/PROF-61):
+    /// its `whole` usage to the descendants of each span in `common`, the
+    /// span all its claimants nest in and that span's ancestors, and
+    /// `counts` to those of them in `active`. What `common` gets does not
+    /// depend on the shares.
+    pub(crate) fn credit_common(
+        &mut self,
+        source: SourceId,
+        whole: Option<Usage>,
+        counts: &HashMap<SourceId, usize>,
+        common: &[SpanId],
+        active: &[SpanId],
+    ) {
+        for &span in common {
+            if let Some(whole) = whole {
+                *self.ledger_mut(span).descendants.entry(source).or_default() += whole;
+            }
+            if active.contains(&span) {
+                let samples = &mut self.ledger_mut(span).samples;
+                for (&counted, &count) in counts {
+                    *samples.entry(counted).or_default() += count;
+                }
+            }
+        }
+    }
+
     /// Drop a forgotten span's ledger: its bill is already in its ancestors'.
     pub(crate) fn discard(&mut self, span: SpanId) {
         self.ledgers.remove(&span);

@@ -8,7 +8,7 @@ use super::ledgers::Ledgers;
 use super::samplers::{Landed, ReadResult, SamplerConfig, Samplers};
 use super::spans::Spans;
 use super::timelines::Timelines;
-use crate::domain::accounting::{bill, count_samples};
+use crate::domain::accounting::{Usage, count_samples, split, whole};
 use crate::domain::report::{ReportInput, session_report, span_report};
 use crate::domain::report::ReportWarning;
 use crate::domain::timeline::{Segment, SegmentId};
@@ -58,6 +58,19 @@ pub(crate) enum TrackerEffect {
     QueryAnswered { query: QueryId, answer: Result<QueryAnswer, TrackerError> },
 }
 
+/// A segment shared by work, measured once covered and waiting only for its
+/// claimants' work to be shared (AC/PROF-59, AC/PROF-61). Queries do not
+/// wait for it, and its samples may go: it is measured already.
+struct Waiting {
+    segment: Segment,
+    /// What it used in all; `None` if nothing could be billed.
+    whole: Option<Usage>,
+    counts: HashMap<SourceId, usize>,
+    /// The span all its claimants nest in, then that span's ancestors:
+    /// credited with `whole` already.
+    common: Vec<SpanId>,
+}
+
 /// A query waiting for the segments it covers to be accounted.
 /// A query on `span` as of `at` waits for `segment`: it ended by `at` with
 /// `span` running, whenever it was cut (AC/PROF-34, AC/PROF-35).
@@ -90,6 +103,8 @@ pub(crate) struct TrackerState {
     /// Segments cut and not accounted yet. Ids rise in the order cut, so
     /// they are accounted in that order (AC/MEAS-81).
     segments: BTreeMap<SegmentId, Segment>,
+    /// Segments measured and waiting only for work, in the order cut.
+    waiting: BTreeMap<SegmentId, Waiting>,
     samplers: Samplers,
     queries: Vec<WaitingQuery>,
     lifecycle: Lifecycle,
@@ -127,6 +142,7 @@ impl TrackerState {
             pue,
             ledgers,
             segments: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             unread_since_open: samplers.keys().copied().collect(),
             samplers: Samplers::new(samplers),
             queries: Vec::new(),
@@ -236,6 +252,12 @@ impl TrackerState {
         self.timelines.latest_cut()
     }
 
+    /// How many measured segments wait only for work, for the memory tests.
+    #[cfg(test)]
+    pub(crate) fn waiting_for_work(&self) -> usize {
+        self.waiting.len()
+    }
+
     /// How many segments `span`'s work index holds, for the memory tests.
     #[cfg(test)]
     pub(crate) fn work_index(&self, span: SpanId) -> usize {
@@ -316,11 +338,11 @@ impl TrackerState {
         let amount = work.amount_of(&weighing.kind);
         if at > weighing.last_cut {
             let stretch = std::mem::take(&mut weighing.stretch);
-            spread_work(&mut self.segments, id, &stretch, amount, weighing.last_cut, at);
+            spread_work(&mut self.segments, &mut self.waiting, id, &stretch, amount, weighing.last_cut, at);
             weighing.previous = Some((weighing.last_cut, stretch));
             weighing.last_cut = at;
         } else if let Some((from, previous)) = &weighing.previous {
-            spread_work(&mut self.segments, id, previous, amount, *from, at);
+            spread_work(&mut self.segments, &mut self.waiting, id, previous, amount, *from, at);
         } else if amount != 0.0 {
             span.work_at_start = true;
         }
@@ -449,24 +471,68 @@ impl TrackerState {
     /// settle the spans it makes final. Then drop the samples no segment
     /// needs any more.
     fn account_covered_segments(&mut self) {
-        let ready: Vec<SegmentId> = (self.segments.values())
-            .filter(|segment| self.is_covered(segment) && self.work_known(segment))
-            .map(|segment| segment.id)
-            .collect();
-        if ready.is_empty() {
-            return;
-        }
-        let covered: Vec<Segment> = ready.iter().map(|id| self.segments.remove(id).expect("just listed")).collect();
-        for (index, segment) in covered.iter().enumerate() {
-            let billed = bill(&self.catalog, &self.sample_store, segment, self.pue);
-            let counts = count_samples(&self.catalog, &self.sample_store, segment);
+        // First the segments whose claimants' work became known: their
+        // shares go to the claimants and their ancestors below the span all
+        // of them nest in, which has the whole already (AC/PROF-61).
+        let shared: Vec<SegmentId> =
+            (self.waiting.values()).filter(|w| self.work_known(&w.segment)).map(|w| w.segment.id).collect();
+        for id in shared {
+            let Waiting { segment, whole, counts, common } = self.waiting.remove(&id).expect("just listed");
+            let billed = whole.map_or_else(Vec::new, |whole| split(whole, &segment));
+            let below: Vec<SpanId> = segment.active.iter().copied().filter(|span| !common.contains(span)).collect();
             let spans = &self.spans;
-            self.ledgers.credit(segment.source, &billed, &counts, &segment.active, |id| spans.ancestors(id).collect());
-            self.answer_queries_with_nothing_left(&covered[index + 1..]);
+            let ancestors = |id: SpanId| spans.ancestors(id).take_while(|span| !common.contains(span)).collect();
+            self.ledgers.credit(segment.source, &billed, &counts, &below, ancestors);
             let ready = self.spans.remove_unaccounted(&segment.active);
             self.settle(ready);
         }
+        let covered: Vec<SegmentId> =
+            (self.segments.values()).filter(|segment| self.is_covered(segment)).map(|segment| segment.id).collect();
+        if covered.is_empty() {
+            return;
+        }
+        let covered: Vec<Segment> = covered.iter().map(|id| self.segments.remove(id).expect("just listed")).collect();
+        for (index, segment) in covered.iter().enumerate() {
+            let whole = whole(&self.catalog, &self.sample_store, segment, self.pue);
+            let counts = count_samples(&self.catalog, &self.sample_store, segment);
+            if self.work_known(segment) {
+                let billed = whole.map_or_else(Vec::new, |whole| split(whole, segment));
+                let spans = &self.spans;
+                self.ledgers.credit(segment.source, &billed, &counts, &segment.active, |id| spans.ancestors(id).collect());
+                self.answer_queries_with_nothing_left(&covered[index + 1..]);
+                let ready = self.spans.remove_unaccounted(&segment.active);
+                self.settle(ready);
+            } else {
+                // Measured now; only its shares wait for work, and no query
+                // waits for that (AC/PROF-61).
+                let common = self.spans.common(&segment.claimants);
+                self.ledgers.credit_common(segment.source, whole, &counts, &common, &segment.active);
+                let waiting = Waiting { segment: segment.clone(), whole, counts, common };
+                self.waiting.insert(segment.id, waiting);
+                self.answer_queries_with_nothing_left(&covered[index + 1..]);
+            }
+        }
         self.sample_store.delete_before_each(&self.needed_from_each());
+    }
+
+    /// The sources `span` selected with a segment left out of its usage so
+    /// far because it waits for work (AC/PROF-61, AC/PROF-62): one it
+    /// claims, or where it nests a claimant below the span they all nest in.
+    fn work_pending(&self, span: SpanId) -> Vec<SourceId> {
+        let Some(record) = self.spans.span(span) else { return Vec::new() };
+        let mut sources: Vec<SourceId> = (self.waiting.values())
+            .filter(|waiting| record.sources.contains(&waiting.segment.source))
+            .filter(|waiting| {
+                waiting.segment.claimants.iter().any(|&claimant| {
+                    claimant == span
+                        || self.spans.ancestors(claimant).take_while(|a| !waiting.common.contains(a)).any(|a| a == span)
+                })
+            })
+            .map(|waiting| waiting.segment.source)
+            .collect();
+        sources.sort();
+        sources.dedup();
+        sources
     }
 
     /// Answer every waiting query with no segment of its span ending by its
@@ -540,7 +606,7 @@ impl TrackerState {
             subtree,
             samples: &ledger.samples,
             catalog: &self.catalog,
-            work: work_warnings(record),
+            work: work_warnings(record, self.work_pending(span)),
         })
     }
 
@@ -582,6 +648,7 @@ impl TrackerState {
 /// the same instant can spread over the same stretch again.
 fn spread_work(
     segments: &mut BTreeMap<SegmentId, Segment>,
+    waiting: &mut BTreeMap<SegmentId, Waiting>,
     span: SpanId,
     stretch: &[SegmentId],
     amount: f64,
@@ -590,15 +657,20 @@ fn spread_work(
 ) {
     let length = (to - from).as_seconds_f64();
     for id in stretch {
-        let segment = segments.get_mut(id).expect("a weighed segment waits for its weighing claimants");
+        let segment = (segments.get_mut(id))
+            .or_else(|| waiting.get_mut(id).map(|waiting| &mut waiting.segment))
+            .expect("a weighed segment waits for its weighing claimants");
         let work = segment.work.get_mut(&span).expect("each weighing claimant has an entry");
         *work += amount * (segment.to - segment.from).as_seconds_f64() / length;
     }
 }
 
-/// The warnings a span's work raises (AC/PROF-58, AC/PROF-60).
-fn work_warnings(record: &super::spans::Span) -> Vec<ReportWarning> {
+/// The warnings a span's work raises (AC/PROF-58, AC/PROF-60, AC/PROF-62).
+fn work_warnings(record: &super::spans::Span, pending: Vec<SourceId>) -> Vec<ReportWarning> {
     let mut warnings = Vec::new();
+    if !pending.is_empty() {
+        warnings.push(ReportWarning::WorkPending { sources: pending });
+    }
     if record.mixed_work {
         warnings.push(ReportWarning::MixedWork);
     }

@@ -1359,6 +1359,68 @@ fn a_weighed_segment_waits_for_each_claimants_work() {
     assert!(close(driven.billed(1), 10.0 * 300.0 / 350.0), "{}", driven.billed(1));
 }
 
+/// AC/PROF-61, AC/PROF-62, AC/PROF-35: a query never waits for work. A
+/// claimant's usage so far leaves the waiting segment out and warns; the span
+/// both claimants nest in, and the session, count it whole at once.
+#[test]
+fn a_query_never_waits_for_work() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(3, None, 1_000);
+    driven.start_weighing(1, Some(3), "tokens", 1_000);
+    driven.start_weighing(2, Some(3), "tokens", 1_000);
+    driven.mark_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.mark_work(2, tokens(100.0), at(2_000), 2_000);
+    driven.read_through(2_500);
+    driven.query(1, Query::SpanReport { span: SpanId::new(1), at: at(2_000) });
+    driven.query(2, Query::SpanReport { span: SpanId::new(3), at: at(2_000) });
+    driven.query(3, Query::SessionStats { at: at(2_000) });
+
+    let Some(Ok(QueryAnswer::Span(claimant))) = driven.answer(1) else { panic!("answered without waiting for work") };
+    assert_eq!(claimant.total.energy.get(), 0.0, "[1, 2] is left out of span 1's usage so far");
+    let pending: Vec<_> = claimant.warnings.iter().filter(|w| matches!(w, ReportWarning::WorkPending { .. })).collect();
+    assert!(matches!(pending.as_slice(), [ReportWarning::WorkPending { sources }] if sources.len() == 1), "{pending:?}");
+
+    let Some(Ok(QueryAnswer::Span(parent))) = driven.answer(2) else { panic!("answered") };
+    assert!(close(parent.total.energy.get(), 10.0), "the parent gets [1, 2] whole: {}", parent.total.energy.get());
+    assert!(!parent.warnings.iter().any(|w| matches!(w, ReportWarning::WorkPending { .. })));
+
+    let Some(Ok(QueryAnswer::Session(session))) = driven.answer(3) else { panic!("answered") };
+    assert!(close(session.total.energy.get(), 20.0), "{}", session.total.energy.get());
+    assert!(close(session.claimed.energy.get(), 10.0), "[1, 2] is claimed in full: {}", session.claimed.energy.get());
+
+    // Once both have cut again the shares are known, and span 1 counts it.
+    driven.mark_work(1, tokens(0.0), at(3_000), 3_000);
+    driven.mark_work(2, tokens(0.0), at(3_000), 3_000);
+    driven.read_through(3_500);
+    driven.query(4, Query::SpanReport { span: SpanId::new(1), at: at(2_000) });
+    let Some(Ok(QueryAnswer::Span(shared))) = driven.answer(4) else { panic!("answered") };
+    assert!(close(shared.total.energy.get(), 7.5), "3:1 of 10 J: {}", shared.total.energy.get());
+    // [2, 3] now waits in turn: its stretches can still grow at 3 s.
+    assert!(shared.warnings.iter().any(|w| matches!(w, ReportWarning::WorkPending { .. })));
+}
+
+/// AC/PROF-61: a span's usage so far only grows while a segment waits for
+/// work, and its final report never warns `WorkPending` (AC/PROF-62).
+#[test]
+fn work_pending_never_reaches_a_final_report() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.read_through(2_500);
+    driven.stop_work(1, tokens(0.0), at(3_000), 3_000);
+    driven.stop_work(2, tokens(100.0), at(3_000), 3_000);
+    driven.read_through(3_500);
+    for id in [1, 2] {
+        assert!(!driven.warnings(id).iter().any(|w| matches!(w, ReportWarning::WorkPending { .. })), "{id}");
+    }
+    // [1, 2]: 300 against 50; [2, 3]: none against 50.
+    assert!(close(driven.billed(1), 10.0 * 300.0 / 350.0), "{}", driven.billed(1));
+    assert!(close(driven.billed(2), 10.0 * 50.0 / 350.0 + 10.0), "{}", driven.billed(2));
+}
+
 /// AC/PROF-59, AC/PROF-8: a weighing claimant that never marks holds the
 /// segment until the finish, and counts as reporting none.
 #[test]
@@ -1584,4 +1646,5 @@ fn the_work_index_holds_only_waiting_weighed_segments() {
     }
     assert!(driven.state.work_index(SpanId::new(1)) <= 2, "{}", driven.state.work_index(SpanId::new(1)));
     assert!(driven.state.work_index(SpanId::new(3)) <= 2, "{}", driven.state.work_index(SpanId::new(3)));
+    assert!(driven.state.waiting_for_work() <= 4, "measured segments waiting: {}", driven.state.waiting_for_work());
 }

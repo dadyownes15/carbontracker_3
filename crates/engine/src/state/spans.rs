@@ -249,6 +249,18 @@ impl Spans {
             || span.weighing.as_ref().is_none_or(|w| w.previous.as_ref().is_some_and(|(from, _)| t <= *from))
     }
 
+    /// The span all of `claimants` nest in, and its ancestors, nearest first:
+    /// what a segment they share is credited to before its shares are known
+    /// (AC/PROF-61). Two or more claimants never nest in one another.
+    pub(crate) fn common(&self, claimants: &[SpanId]) -> Vec<SpanId> {
+        let mut chain: Vec<SpanId> = self.ancestors(claimants[0]).collect();
+        for &other in &claimants[1..] {
+            let theirs: Vec<SpanId> = self.ancestors(other).collect();
+            chain.retain(|span| theirs.contains(span));
+        }
+        chain
+    }
+
     /// A held span, the root included.
     pub(crate) fn span(&self, id: SpanId) -> Option<&Span> {
         self.spans.get(&id)

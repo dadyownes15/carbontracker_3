@@ -125,6 +125,11 @@ pub fn report_warning(
         ReportWarning::MixedWork => "this span shared a segment with spans weighing another kind \
              of work, so that segment was shared evenly, not by work"
             .to_owned(),
+        ReportWarning::WorkPending { sources } => format!(
+            "part of {} is left out so far: it waits for the work the spans \
+             sharing it report",
+            named(sources)
+        ),
         ReportWarning::WorkAtStart => "work was reported at the instant this span started, where \
              none of its time ends, and was ignored"
             .to_owned(),
@@ -257,6 +262,8 @@ mod tests {
         assert!(text(ReportWarning::NoSelectedSources).starts_with("this span selected sources that nothing"));
         assert!(text(ReportWarning::MixedWork).starts_with("this span shared a segment with spans weighing another"));
         assert!(text(ReportWarning::WorkAtStart).starts_with("work was reported at the instant this span started"));
+        assert!(text(ReportWarning::WorkPending { sources: vec![gpu] })
+            .starts_with("part of Apple M2 Pro (gpu) is left out so far"));
     }
 
     /// AC/PROV-53
