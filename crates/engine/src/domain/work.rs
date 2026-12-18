@@ -1,4 +1,5 @@
-//! What a span reports it did. The tracker announces it and keeps none of it.
+//! What a span reports it did. The tracker announces it; a weighing span's
+//! work of its own kind is also kept on the segments it shares (AC/PROF-57).
 
 /// One kind of work and how much of it: tokens, batches, steps.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +30,11 @@ impl Work {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The total amount of `kind`, over every entry of it.
+    pub fn amount_of(&self, kind: &str) -> f64 {
+        self.0.iter().filter(|entry| entry.kind == kind).map(|entry| entry.amount).sum()
     }
 }
 

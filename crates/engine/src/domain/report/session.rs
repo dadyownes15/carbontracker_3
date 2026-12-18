@@ -91,6 +91,7 @@ mod tests {
             subtree: HashMap::from([(cpu(), joules(40.0)), (gpu(), joules(100.0))]),
             samples: &HashMap::new(),
             catalog: &catalog,
+            work: Vec::new(),
         });
         let report = session_report(root, &HashMap::from([(cpu(), joules(20.0))]));
         assert_eq!(report.total.energy.get(), 140.0);

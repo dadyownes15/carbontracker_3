@@ -36,6 +36,9 @@ pub(crate) enum TrackerCommand {
         parent: Option<SpanId>,
         /// Sources this span is billed against; fixed at open.
         sources: SourceSelection,
+        /// The work kind this span is weighed by when it shares a segment,
+        /// or `None` to be shared evenly (AC/PROF-56).
+        weigh: Option<String>,
         at: Timestamp,
     },
     Stop {

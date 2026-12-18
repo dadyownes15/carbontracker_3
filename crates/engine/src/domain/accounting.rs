@@ -97,10 +97,27 @@ pub fn measure(catalog: &SourceCatalog, sample_store: &SampleStore, segment: &Se
     }
 }
 
-/// Each claimant's share of `segment`: even, summing to one.
+/// Each claimant's share of `segment`, summing to one (AC/PROF-22).
+///
+/// **Even** unless the segment is weighed: each of n claimants gets 1/n.
+/// **By work** where it is (AC/PROF-58): each claimant that weighs nothing
+/// still gets 1/n, and those that weigh split the rest by the work each did
+/// here. If none of them did any, the rest is split evenly too.
 pub fn share(segment: &Segment) -> Vec<(SpanId, f64)> {
-    let share = 1.0 / segment.claimants.len() as f64;
-    segment.claimants.iter().map(|&span| (span, share)).collect()
+    let n = segment.claimants.len() as f64;
+    let total: f64 = segment.work.values().sum();
+    if !segment.is_weighed() || total <= 0.0 {
+        return segment.claimants.iter().map(|&span| (span, 1.0 / n)).collect();
+    }
+    let rest = segment.work.len() as f64 / n;
+    segment
+        .claimants
+        .iter()
+        .map(|&span| match segment.work.get(&span) {
+            Some(work) => (span, rest * work / total),
+            None => (span, 1.0 / n),
+        })
+        .collect()
 }
 
 /// What each claimant is billed for `segment`: its share of the usage, scaled
@@ -141,7 +158,10 @@ pub fn count_samples(
 
 #[cfg(test)]
 mod segment_tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::domain::timeline::SegmentId;
     use crate::domain::{
         Fidelity, GridLocation, IntensityUnit, PowerDomain, PowerScope, ProviderId, Sample, SampleKind,
         SourceDescription, Timestamp,
@@ -205,7 +225,7 @@ mod segment_tests {
 
     fn segment(source: SourceId, from: i64, to: i64, claimants: &[usize]) -> Segment {
         let claimants: Vec<SpanId> = claimants.iter().map(|&n| span(n)).collect();
-        Segment { source, from: at(from), to: at(to), active: claimants.clone(), claimants }
+        Segment { id: SegmentId(0), source, from: at(from), to: at(to), active: claimants.clone(), claimants, work: BTreeMap::new() }
     }
 
     fn pue(factor: f64) -> PowerUsageEffectiveness {
@@ -422,7 +442,15 @@ mod segment_tests {
     fn time_is_counted_to_the_nanosecond() {
         let store = store(&[(cpu(), &[(0, 20.0), (5000, 20.0)])]);
         let from = at(3300);
-        let segment = Segment { source: cpu(), from, to: from + chrono::TimeDelta::nanoseconds(1), active: vec![span(1)], claimants: vec![span(1)] };
+        let segment = Segment {
+            id: SegmentId(0),
+            source: cpu(),
+            from,
+            to: from + chrono::TimeDelta::nanoseconds(1),
+            active: vec![span(1)],
+            claimants: vec![span(1)],
+            work: BTreeMap::new(),
+        };
         let joules = measure(&catalog(), &store, &segment).energy.get();
         assert!((joules - 2e-8).abs() < 1e-15, "20 W for 1 ns, got {joules}");
     }
