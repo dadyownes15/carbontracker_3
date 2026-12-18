@@ -1,0 +1,171 @@
+name: live
+
+# The L8 live tests (AC/TST-2): that each real API still answers the shape we
+# parse. Nightly and by hand, never on a pull request: they need network,
+# some need keys, and the publishers rate-limit.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  live:
+    # One job per publisher, so one publisher's outage or rate limit does
+    # not hide another's change of shape.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ipinfo
+            test: live_location
+            filter: ""
+          - name: energinet
+            test: live_open_intensity
+            filter: energinet_
+          - name: neso
+            test: live_open_intensity
+            filter: neso_
+          - name: energy-charts
+            test: live_open_intensity
+            filter: energy_charts_
+          - name: electricity-maps-free
+            test: live_intensity
+            filter: free_key
+            secret: CARBONTRACKER_EM_FREE_KEY
+          - name: electricity-maps-paid
+            test: live_intensity
+            filter: paid_key
+            secret: CARBONTRACKER_EM_PAID_KEY
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARBONTRACKER_EM_FREE_KEY: ${{ secrets.CARBONTRACKER_EM_FREE_KEY }}
+      CARBONTRACKER_EM_PAID_KEY: ${{ secrets.CARBONTRACKER_EM_PAID_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the live tests
+        run: cargo test -p carbontracker-providers --test ${{ matrix.test }} --no-run
+      # A test that fails is run again once, five minutes later: a publisher
+      # briefly down or rate-limiting is not a change of shape. Two failures
+      # in a row fail the job. Each attempt is classified, so a rate limit is
+      # never read as a change of shape: the tests fail saying "RATE LIMITED"
+      # when a publisher answered 429.
+      - name: Run against the live API
+        id: run
+        env:
+          SECRET_NAME: ${{ matrix.secret }}
+          NAME: ${{ matrix.name }}
+        run: |
+          if [ -n "$SECRET_NAME" ] && [ -z "${!SECRET_NAME}" ]; then
+            echo "::notice::$SECRET_NAME is not set: $NAME skipped"
+            echo "cause=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          attempt() {
+            cargo test -p carbontracker-providers --test ${{ matrix.test }} -- \
+              --ignored --test-threads=1 ${{ matrix.filter }} 2>&1 | tee "attempt-$1.log"
+            return "${PIPESTATUS[0]}"
+          }
+          cause_of() {
+            if grep -q "RATE LIMITED\|asked too often" "$1"; then echo "rate-limited"
+            elif grep -q "did not answer in time\|unavailable" "$1"; then echo "unreachable"
+            else echo "failed"; fi
+          }
+          if attempt 1; then echo "cause=passed" >> "$GITHUB_OUTPUT"; exit 0; fi
+          first=$(cause_of attempt-1.log)
+          echo "::warning::$NAME: attempt 1 $first; retrying in five minutes"
+          sleep 300
+          if attempt 2; then
+            echo "cause=passed after $first" >> "$GITHUB_OUTPUT"
+            echo "$NAME: passed on retry, after attempt 1 was $first" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          second=$(cause_of attempt-2.log)
+          echo "cause=$second" >> "$GITHUB_OUTPUT"
+          echo "::error::$NAME: $second twice"
+          echo "$NAME: $first, then $second" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      # What happened, for the report job to put in the issue.
+      - name: Record the outcome
+        if: always()
+        env:
+          NAME: ${{ matrix.name }}
+          CAUSE: ${{ steps.run.outputs.cause || 'did not run' }}
+        run: |
+          mkdir -p outcome
+          echo "$NAME: $CAUSE" > "outcome/$NAME.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: outcome-${{ matrix.name }}
+          path: outcome/
+          retention-days: 7
+
+  report:
+    # Opens an issue assigned to the repository's owner when a run fails or
+    # was rate-limited, comments on it while that goes on, and closes it when
+    # a run passes with no rate limit. GitHub notifies the assignee of each.
+    needs: live
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.live.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: Nightly live tests need attention
+      LABEL: live-tests
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: outcome-*
+          merge-multiple: true
+          path: outcome
+      - name: Open, update or close the issue
+        run: |
+          # One line per publisher: passed, skipped, rate-limited, unreachable or failed.
+          OUTCOMES=$(cat outcome/*.txt 2>/dev/null | sort | sed 's/^/- /')
+          gh label create "$LABEL" --color B60205 \
+            --description "The nightly live tests against the real APIs" 2>/dev/null || true
+          open=$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')
+          # A rate limit is reported even when the retry passed: it means the
+          # tests ask a publisher more often than it allows.
+          limited=$(grep -l "rate-limited" outcome/*.txt 2>/dev/null || true)
+          if [ "$RESULT" = "success" ] && [ -z "$limited" ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "Passing again, with no rate limit: $RUN_URL"
+            fi
+            exit 0
+          fi
+          if [ "$RESULT" = "success" ]; then
+            headline="The nightly live tests passed, but only after a rate limit: $RUN_URL"
+          else
+            headline="The nightly live tests failed ($RESULT): $RUN_URL"
+          fi
+          body="$headline
+
+          $OUTCOMES
+
+          \`rate-limited\`: the publisher answered 429 (\`RATE LIMITED\` in the log), so the tests ask it more often than it allows; not a change of shape. Check the pacing in \`nightly.md\`. \`unreachable\`: refused or timed out twice; an outage. \`failed\`: anything else, most likely a change of shape. Each job is named for its publisher.
+
+          This issue closes itself when a run passes with no rate limit."
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label "$LABEL" --assignee "${{ github.repository_owner }}" --body "$body"
+          fi
