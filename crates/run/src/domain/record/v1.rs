@@ -434,6 +434,12 @@ pub enum WarningKind {
     /// The span selected sources nothing on this host resolved, so its
     /// totals are zero rather than unmeasured.
     NoSelectedSources,
+    /// The span is weighed by a work kind and shared a segment with spans
+    /// weighing another, so that segment was shared evenly.
+    MixedWork,
+    /// Work of the span's kind was reported at the instant it started, and
+    /// was ignored.
+    WorkAtStart,
 }
 
 /// What wrote the record.
@@ -684,7 +690,8 @@ mod tests {
     fn every_warning_kind() {
         round_trip(&every!(WarningKind:
             ThinCoverage => "thin_coverage", NoIntensity => "no_intensity", HeldIntensity => "held_intensity",
-            Estimated => "estimated", NoSelectedSources => "no_selected_sources"));
+            Estimated => "estimated", NoSelectedSources => "no_selected_sources",
+            MixedWork => "mixed_work", WorkAtStart => "work_at_start"));
     }
 
     #[test]

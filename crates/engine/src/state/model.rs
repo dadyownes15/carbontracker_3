@@ -29,7 +29,7 @@ use crate::domain::{
     Cooldown, Failure, Fidelity, GridLocation, IntensityUnit, Observation, PowerDomain, PowerScope,
     PowerUsageEffectiveness, ProviderError, ProviderId, Sample, SampleKind, SessionReport, SourceCatalog,
     SourceDescription, SourceId, SourceSelection, SpanId, SpanReport, Timestamp, TrackerCommand, TrackerError, Usage,
-    Work,
+    Work, ReportWarning,
 };
 use crate::ports::outbound::ProviderResponse;
 
@@ -293,13 +293,32 @@ struct Back {
 /// A command, and the finish, carry `offset`: the caller stamps it that many
 /// µs past the current millisecond, so a start can land within 1 ms of the
 /// cut before it, or a cut before the latest one (AC/PROF-6, AC/PROF-53).
+/// The work kinds spans weigh in generated sessions.
+const KINDS: [&str; 2] = ["tokens", "batches"];
+
+/// Work a mark or stop reports: an amount of the `KINDS[k]`-th kind, or none.
+type Drawn = Option<(usize, u32)>;
+
+fn drawn_work(drawn: Drawn) -> Work {
+    drawn.map_or_else(Work::default, |(kind, amount)| Work::of(KINDS[kind], amount as f64))
+}
+
+fn drawn() -> impl Strategy<Value = Drawn> {
+    prop_oneof![
+        2 => Just(None),
+        4 => (Just(0usize), 1..1_000u32).prop_map(Some),
+        1 => (Just(1usize), 1..1_000u32).prop_map(Some),
+        1 => Just(Some((0usize, 0u32))),
+    ]
+}
+
 #[derive(Debug, Clone)]
 enum Step {
     /// Start the next span under the `parent`-th open span, or the root, on
     /// the `only`-th power source, or every one.
-    Start { parent: Option<usize>, only: Option<usize>, offset: u64 },
-    Stop(usize, u64),
-    Mark(usize, u64),
+    Start { parent: Option<usize>, only: Option<usize>, offset: u64, weigh: Option<usize> },
+    Stop(usize, u64, Drawn),
+    Mark(usize, u64, Drawn),
     /// Time passes; due reads start and overdue ones time out.
     Advance(u64),
     Return(Back),
@@ -341,8 +360,9 @@ impl ReferenceStateMachine for Model {
             1 => Just(Outcome::Panicked),
         ];
         let offset = || prop_oneof![3 => Just(0u64), 3 => 1..999u64, 1 => Just(999u64), 1 => Just(1_000u64)];
-        let start = (prop::option::of(0..open.max(1)), prop::option::of(0..sources), offset())
-            .prop_map(move |(parent, only, offset)| Step::Start { parent: parent.filter(|_| open > 0), only, offset });
+        let weigh = prop_oneof![1 => Just(None), 4 => Just(Some(0usize)), 1 => Just(Some(1usize))];
+        let start = (prop::option::of(0..open.max(1)), prop::option::of(0..sources), offset(), weigh)
+            .prop_map(move |(parent, only, offset, weigh)| Step::Start { parent: parent.filter(|_| open > 0), only, offset, weigh });
         let advance = prop_oneof![1..50u64, 50..1_500u64, Just(TIMEOUT_MS + 1)].prop_map(Step::Advance);
         let back = (
             0..4usize,
@@ -367,8 +387,8 @@ impl ReferenceStateMachine for Model {
         } else {
             prop_oneof![
                 4 => start,
-                3 => (0..open, offset()).prop_map(|(index, offset)| Step::Stop(index, offset)),
-                3 => (0..open, offset()).prop_map(|(index, offset)| Step::Mark(index, offset)),
+                3 => (0..open, offset(), drawn()).prop_map(|(index, offset, work)| Step::Stop(index, offset, work)),
+                3 => (0..open, offset(), drawn()).prop_map(|(index, offset, work)| Step::Mark(index, offset, work)),
                 4 => advance,
                 6 => back,
                 2 => query,
@@ -380,7 +400,7 @@ impl ReferenceStateMachine for Model {
 
     fn preconditions(state: &Reference, step: &Step) -> bool {
         match step {
-            Step::Stop(index, _) | Step::Mark(index, _) => *index < state.open.len(),
+            Step::Stop(index, ..) | Step::Mark(index, ..) => *index < state.open.len(),
             Step::Start { parent, only, .. } => {
                 parent.is_none_or(|p| p < state.open.len()) && only.is_none_or(|o| o < state.host.sources().len())
             }
@@ -397,7 +417,7 @@ impl ReferenceStateMachine for Model {
                 }
                 state.next_id += 1;
             }
-            Step::Stop(index, _) => {
+            Step::Stop(index, ..) => {
                 state.open.remove(*index);
             }
             Step::Mark(..) | Step::Query { .. } => {}
@@ -634,6 +654,11 @@ struct SpanRecord {
     closed_by_ancestor: bool,
     /// The input it settled at, and its report.
     settled: Option<(usize, SpanReport)>,
+    /// The work kind it is weighed by, if any (AC/PROF-56).
+    weigh: Option<&'static str>,
+    /// Its own marks and stop, in order: where each was placed, at which
+    /// input, and how much of its kind it reported.
+    cuts: Vec<(u64, usize, f64)>,
 }
 
 /// A query: what it asked, and what came back.
@@ -677,6 +702,8 @@ impl Trace {
             closed: None,
             closed_by_ancestor: false,
             settled: None,
+            weigh: None,
+            cuts: Vec::new(),
         };
         Self {
             handled: Vec::new(),
@@ -703,6 +730,13 @@ impl Trace {
     /// `span`'s ancestors, its parent first, the root last.
     fn ancestors(&self, span: SpanId) -> Vec<SpanId> {
         std::iter::successors(self.spans[&span].parent, |id| self.spans[id].parent).collect()
+    }
+
+    /// Note the work `span` reported at its cut `at`, at input `input`.
+    fn note_work(&mut self, span: SpanId, at: u64, input: usize, work: &Work) {
+        let record = self.spans.get_mut(&span).expect("AC/PROF-16: work on a span never started");
+        let amount = record.weigh.map_or(0.0, |kind| work.amount_of(kind));
+        record.cuts.push((at, input, amount));
     }
 
     /// Cut each of `sources` at `at`, at input `input`.
@@ -932,9 +966,113 @@ struct Billed {
     waited_on_grid: bool,
     active: Vec<SpanId>,
     claimants: Vec<SpanId>,
+    /// Each claimant's share, summing to one (AC/PROF-22, AC/PROF-58).
+    shares: Vec<(SpanId, f64)>,
+    /// Shared by work: it waited for its weighing claimants (AC/PROF-59).
+    weighed: bool,
+    /// ... and was accounted later than its providers covered it.
+    waited_for_work: bool,
     /// Its whole bill, PUE included.
     usage: Use,
     samples: usize,
+}
+
+/// One stretch of a weighing span's own time, `(from, to]`, the work of its
+/// kind reported over it, and the input from which no more can arrive.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    from: u64,
+    to: u64,
+    amount: f64,
+    final_at: Option<usize>,
+}
+
+/// A weighing span's stretches, from its own cuts as placed (AC/PROF-57):
+/// the work passed at a cut covers the time since its previous one; at the
+/// same instant it adds to the stretch ending there; at its start it is
+/// ignored (AC/PROF-60). A stretch is final once a later cut closes the next
+/// one, or the span closes (AC/PROF-59). Also whether work was ignored.
+fn stretches(record: &SpanRecord) -> (Vec<Stretch>, bool) {
+    let mut stretches: Vec<Stretch> = Vec::new();
+    let mut at_start = false;
+    let mut last = record.opened;
+    for &(at, input, amount) in &record.cuts {
+        if at > last {
+            if let Some(previous) = stretches.last_mut() {
+                previous.final_at = Some(input);
+            }
+            stretches.push(Stretch { from: last, to: at, amount, final_at: None });
+            last = at;
+        } else if let Some(previous) = stretches.last_mut() {
+            previous.amount += amount;
+        } else if amount != 0.0 {
+            at_start = true;
+        }
+    }
+    let closed = record.closed.map(|(_, input)| input);
+    if let Some(latest) = stretches.last_mut() {
+        latest.final_at = closed;
+    }
+    (stretches, at_start)
+}
+
+/// The work `record`'s span did over `[from, to]`, and the input from which
+/// that is final: each stretch's amount times the part of it inside.
+fn work_over(record: &SpanRecord, from: u64, to: u64) -> (f64, Option<usize>) {
+    let (stretches, _) = stretches(record);
+    let work = (stretches.iter())
+        .map(|s| {
+            let overlap = to.min(s.to).saturating_sub(from.max(s.from));
+            s.amount * overlap as f64 / (s.to - s.from) as f64
+        })
+        .sum();
+    // Past its latest own cut, only its close settles the stretch.
+    let final_at = match stretches.iter().find(|s| s.from < to && to <= s.to) {
+        Some(stretch) => stretch.final_at,
+        None => record.closed.map(|(_, input)| input),
+    };
+    (work, final_at)
+}
+
+/// Whether `span` or a descendant is active in a segment shared by work, so
+/// it can wait for its weighing claimants with no bound (AC/PROF-59,
+/// AC/MEAS-83).
+fn waits_for_work(trace: &Trace, span: SpanId) -> bool {
+    trace.segs.iter().any(|seg| {
+        let active = trace.active(seg);
+        let (weighers, one_kind) = weighing(trace, &trace.claimants(&active));
+        weighers.len() >= 2 && one_kind && active.iter().any(|&a| a == span || trace.ancestors(a).contains(&span))
+    })
+}
+
+/// The warnings about work `span`'s settled report must carry: `MixedWork`
+/// if it weighed a kind and claimed a segment with spans weighing another
+/// (AC/PROF-58), `WorkAtStart` if work of its kind was placed at its start
+/// (AC/PROF-60).
+fn expected_work_warnings(trace: &Trace, span: SpanId) -> Vec<ReportWarning> {
+    let record = &trace.spans[&span];
+    let mixed = record.weigh.is_some()
+        && trace.segs.iter().any(|seg| {
+            let claimants = trace.claimants(&trace.active(seg));
+            let (weighers, one_kind) = weighing(trace, &claimants);
+            weighers.len() >= 2 && !one_kind && weighers.contains(&span)
+        });
+    let (_, at_start) = stretches(record);
+    let mut warnings = Vec::new();
+    if mixed {
+        warnings.push(ReportWarning::MixedWork);
+    }
+    if at_start {
+        warnings.push(ReportWarning::WorkAtStart);
+    }
+    warnings
+}
+
+/// The weighing claimants of a segment, and whether they weigh one kind.
+fn weighing(trace: &Trace, claimants: &[SpanId]) -> (Vec<SpanId>, bool) {
+    let weighing: Vec<SpanId> = claimants.iter().copied().filter(|span| trace.spans[span].weigh.is_some()).collect();
+    let one_kind = weighing.iter().all(|span| trace.spans[span].weigh == trace.spans[&weighing[0]].weigh);
+    (weighing, one_kind)
 }
 
 /// What every segment was billed. Each is accounted at the first input both
@@ -960,27 +1098,63 @@ fn expected_bills(trace: &Trace, host: &Host) -> Vec<Billed> {
         .map(|seg| {
             let accounted =
                 host.needs(seg.source).into_iter().map(|provider| covered_at(provider, seg)).max().expect("a provider");
-            let power = store(trace, seg.source, accounted);
-            let samples = power.iter().filter(|&&(stamp, _)| seg.from <= stamp && stamp < seg.to).count();
-            let usage = if power.is_empty() {
-                Use::default()
-            } else {
-                let grams = host
-                    .grid
-                    .as_ref()
-                    .map(|_| store(trace, grid_source(), accounted))
-                    .filter(|grid| !grid.is_empty())
-                    .map(|grid| emissions(&power, &grid, seg.from, seg.to) / 3.6e6);
-                Use { joules: energy(&power, seg.from, seg.to), grams }.scale(host.pue)
+            // What it is billed when accounted at input `k`.
+            let billed_at = |k: usize| {
+                let power = store(trace, seg.source, k);
+                let samples = power.iter().filter(|&&(stamp, _)| seg.from <= stamp && stamp < seg.to).count();
+                let usage = if power.is_empty() {
+                    Use::default()
+                } else {
+                    let grams = host
+                        .grid
+                        .as_ref()
+                        .map(|_| store(trace, grid_source(), k))
+                        .filter(|grid| !grid.is_empty())
+                        .map(|grid| emissions(&power, &grid, seg.from, seg.to) / 3.6e6);
+                    Use { joules: energy(&power, seg.from, seg.to), grams }.scale(host.pue)
+                };
+                (usage, samples)
             };
             let active = trace.active(seg);
+            let claimants = trace.claimants(&active);
+            // Two or more weighing one kind, and none another: shared by
+            // the work each did here, once each one's is final (AC/PROF-58,
+            // AC/PROF-59).
+            let (weighers, one_kind) = weighing(trace, &claimants);
+            let weighed = weighers.len() >= 2 && one_kind;
+            let n = claimants.len() as f64;
+            let mut shares: Vec<(SpanId, f64)> = claimants.iter().map(|&span| (span, 1.0 / n)).collect();
+            let mut ready = accounted;
+            if weighed {
+                let work: Vec<(SpanId, f64)> = (weighers.iter())
+                    .map(|&span| {
+                        let (work, final_at) = work_over(&trace.spans[&span], seg.from, seg.to);
+                        ready = ready.max(final_at.expect("AC/PROF-59: every span closes by the finish"));
+                        (span, work)
+                    })
+                    .collect();
+                let total: f64 = work.iter().map(|(_, work)| work).sum();
+                if total > 0.0 {
+                    let rest = weighers.len() as f64 / n;
+                    for (span, share) in &mut shares {
+                        if let Some((_, work)) = work.iter().find(|(weigher, _)| weigher == span) {
+                            *share = rest * work / total;
+                        }
+                    }
+                }
+            }
+            // Accounted on what had landed by the time it was ready.
+            let (usage, samples) = billed_at(ready);
             Billed {
                 source: seg.source,
                 to: seg.to,
                 placed: seg.placed,
-                accounted,
+                accounted: ready,
                 waited_on_grid: host.grid.is_some() && covered_at(GRID, seg) > seg.placed,
-                claimants: trace.claimants(&active),
+                claimants,
+                shares,
+                weighed,
+                waited_for_work: ready > accounted,
                 active,
                 usage,
                 samples,
@@ -1005,8 +1179,8 @@ fn expected_report(
     let mut samples: BTreeMap<SourceId, usize> = record.sources.iter().map(|&source| (source, 0)).collect();
     for bill in bills.iter().filter(|bill| bill.active.contains(&span) && counted(bill)) {
         *samples.get_mut(&bill.source).expect("active only on its sources") += bill.samples;
-        let share = bill.usage.scale(1.0 / bill.claimants.len() as f64);
-        for &claimant in &bill.claimants {
+        for &(claimant, share) in &bill.shares {
+            let share = bill.usage.scale(share);
             if claimant == span {
                 own.entry(bill.source).or_default().add(share);
             } else if trace.ancestors(claimant).contains(&span) {
@@ -1265,6 +1439,8 @@ struct Driven {
     /// The reference's open spans before the step being applied.
     open: Vec<usize>,
     seen: Seen,
+    /// The kind the start being handed in weighs, if any.
+    weigh_next: Option<&'static str>,
 }
 
 impl Driven {
@@ -1309,12 +1485,14 @@ impl Driven {
                     placed = Some(micros(at));
                     self.span_started(k, span, parent, &selection, micros(at));
                 }
-                TrackerEffect::SpanStopped { span, at, .. } => {
+                TrackerEffect::SpanStopped { span, at, work } => {
                     placed = Some(micros(at));
+                    self.trace.note_work(span, micros(at), k, &work);
                     self.span_stopped(k, span, micros(at));
                 }
-                TrackerEffect::Marked { span, at, .. } => {
+                TrackerEffect::Marked { span, at, work } => {
                     placed = Some(micros(at));
+                    self.trace.note_work(span, micros(at), k, &work);
                     let sources = self.trace.spans.get(&span).expect("AC/PROF-16: a mark on a span never started").sources.clone();
                     self.trace.cut(&sources, micros(at), k);
                 }
@@ -1417,6 +1595,8 @@ impl Driven {
             closed: None,
             closed_by_ancestor: false,
             settled: None,
+            weigh: self.weigh_next,
+            cuts: Vec::new(),
         };
         self.trace.spans.insert(span, record);
         self.trace.open.push(span);
@@ -1609,6 +1789,11 @@ impl Driven {
             handled.now + wait + (skipped - handled.skipped)
         };
         for (&span, record) in &self.trace.spans {
+            // A weighed segment waits for its claimants' work, with no
+            // timeout (AC/PROF-59): its spans have no settle bound.
+            if waits_for_work(&self.trace, span) {
+                continue;
+            }
             if let (Some((stop, closed)), None, false) = (record.closed, &record.settled, span == SpanId::ROOT) {
                 let limit = limit(closed, self.subtree_wait(span));
                 assert!(now <= limit, "AC/MEAS-83, AC/TST-19: {span:?}, stopped at {stop} µs, not settled at {now} ms (bound {limit} ms)");
@@ -1799,6 +1984,21 @@ impl Driven {
             );
             let (stop, _) = record.closed.expect("settled spans closed");
             assert_span_report(report, &expected_report(trace, &bills, span, |bill| bill.accounted <= *settled, stop - record.opened));
+            let work = |w: &&ReportWarning| matches!(w, ReportWarning::MixedWork | ReportWarning::WorkAtStart);
+            let warned: Vec<ReportWarning> = report.warnings.iter().filter(work).cloned().collect();
+            let expected = expected_work_warnings(trace, span);
+            assert_eq!(warned, expected, "AC/PROF-58, AC/PROF-60: the warnings about {span:?}'s work");
+            let seen = &mut self.seen;
+            if expected.contains(&ReportWarning::MixedWork) {
+                seen.mixed_work = 1;
+            }
+            if expected.contains(&ReportWarning::WorkAtStart) {
+                seen.work_at_start = 1;
+            }
+            let cuts = &record.cuts;
+            if record.weigh.is_some() && cuts.windows(2).any(|pair| pair[0].0 == pair[1].0 && pair[0].0 > record.opened && pair[1].2 > 0.0) {
+                seen.same_instant = 1;
+            }
         }
 
         let (ended, report) = trace.ended.as_ref().expect("ended");
@@ -1860,6 +2060,12 @@ impl Driven {
         if bills.iter().any(|bill| bill.active.len() > bill.claimants.len() + 1) {
             seen.shadowed = 1;
         }
+        if bills.iter().any(|bill| bill.weighed && bill.shares.iter().any(|&(_, share)| (share - 1.0 / bill.claimants.len() as f64).abs() > 1e-9)) {
+            seen.weighed = 1;
+        }
+        if bills.iter().any(|bill| bill.waited_for_work) {
+            seen.waited_for_work = 1;
+        }
         for read in &trace.reads {
             let Some(landed) = read.landed.filter(|landed| !landed.timed_out) else { continue };
             let serves = self.host.serves(read.provider);
@@ -1904,6 +2110,7 @@ impl StateMachineTest for TrackerStateTest {
             skipped: 0,
             open: Vec::new(),
             seen: Seen::default(),
+            weigh_next: None,
         };
         // Every provider is read at once (AC/MEAS-4).
         let k = driven.begin(Input::Open, 0);
@@ -1936,7 +2143,7 @@ impl StateMachineTest for TrackerStateTest {
 
     fn apply(mut driven: Driven, reference: &Reference, step: Step) -> Driven {
         match step {
-            Step::Start { parent, only, offset } => {
+            Step::Start { parent, only, offset, weigh } => {
                 // The reference already applied the step: the new span is the
                 // last opened, unless it was refused after the finish.
                 let id = reference.next_id - 1;
@@ -1946,17 +2153,25 @@ impl StateMachineTest for TrackerStateTest {
                     None => SourceSelection::All,
                 };
                 let stamp = driven.now * 1_000 + offset;
-                let command =
-                    TrackerCommand::Start { id: SpanId::new(id), name: format!("span {id}"), parent, sources, at: at_us(stamp) };
+                driven.weigh_next = weigh.map(|kind| KINDS[kind]);
+                let command = TrackerCommand::Start {
+                    id: SpanId::new(id),
+                    name: format!("span {id}"),
+                    parent,
+                    sources,
+                    weigh: driven.weigh_next.map(str::to_owned),
+                    at: at_us(stamp),
+                };
                 driven.command(command, stamp);
             }
-            Step::Stop(index, offset) | Step::Mark(index, offset) => {
+            Step::Stop(index, offset, work) | Step::Mark(index, offset, work) => {
                 let span = SpanId::new(driven.open[index]);
                 let stamp = driven.now * 1_000 + offset;
+                let work = drawn_work(work);
                 let command = if matches!(step, Step::Stop(..)) {
-                    TrackerCommand::Stop { id: span, work: Work::default(), at: at_us(stamp) }
+                    TrackerCommand::Stop { id: span, work, at: at_us(stamp) }
                 } else {
-                    TrackerCommand::Mark { id: span, work: Work::default(), at: at_us(stamp) }
+                    TrackerCommand::Mark { id: span, work, at: at_us(stamp) }
                 };
                 driven.command(command, stamp);
             }
@@ -2072,10 +2287,18 @@ prop_state_machine! {
 #[derive(Debug, Clone)]
 enum Twin {
     /// Start a span under the latest open one, or the root, on the
-    /// `only`-th power source, or every one.
-    Start { nested: bool, only: Option<usize>, offset: u64 },
-    Stop(usize),
-    Mark(usize),
+    /// `only`-th power source, or every one, weighing tokens if `weigh`.
+    Start { nested: bool, only: Option<usize>, offset: u64, weigh: bool },
+    /// Stop or mark the `index`-th open span, with this many tokens.
+    Stop(usize, u32),
+    Mark(usize, u32),
+    /// Start a span weighing tokens, then mark it at its start: the first run
+    /// with `amount` tokens, the second with none (AC/PROF-60).
+    AtStart { nested: bool, amount: u32 },
+    /// Mark the `index`-th open span with `amount` tokens: the first run in
+    /// one mark, the second in two at the same instant, `part` and the rest
+    /// (AC/PROF-57).
+    Split { index: usize, amount: u32, part: u32 },
     Advance(u64),
     /// The `which`-th read out returns now, in time; the second run hands it
     /// in `lag` ms later (AC/MEAS-98).
@@ -2099,10 +2322,13 @@ fn twin_steps() -> impl Strategy<Value = Vec<Twin>> {
         ]
     };
     let step = prop_oneof![
-        3 => (any::<bool>(), prop::option::of(0..8usize), prop_oneof![Just(0u64), 1..1_000u64])
-            .prop_map(|(nested, only, offset)| Twin::Start { nested, only, offset }),
-        2 => (0..8usize).prop_map(Twin::Stop),
-        1 => (0..8usize).prop_map(Twin::Mark),
+        3 => (any::<bool>(), prop::option::of(0..8usize), prop_oneof![Just(0u64), 1..1_000u64], prop::bool::weighted(0.7))
+            .prop_map(|(nested, only, offset, weigh)| Twin::Start { nested, only, offset, weigh }),
+        2 => (0..8usize, 0..1_000u32).prop_map(|(index, amount)| Twin::Stop(index, amount)),
+        2 => (0..8usize, 0..1_000u32).prop_map(|(index, amount)| Twin::Mark(index, amount)),
+        1 => (any::<bool>(), 1..1_000u32).prop_map(|(nested, amount)| Twin::AtStart { nested, amount }),
+        1 => (0..8usize, 1..1_000u32, 0..1_000u32)
+            .prop_map(|(index, amount, part)| Twin::Split { index, amount, part: part % amount }),
         3 => prop_oneof![1..50u64, 50..1_500u64, Just(TIMEOUT_MS + 1)].prop_map(Twin::Advance),
         3 => (0..4usize, outcome(), 0.0..1.0f64, 1..3_000u64)
             .prop_map(|(which, outcome, value, lag)| Twin::Lagged { which, outcome, value, lag }),
@@ -2250,6 +2476,10 @@ struct Perturbed {
     late_before_deadline: usize,
     /// Two landings handed in in both orders.
     swapped: usize,
+    /// Work at a span's start in one run, none in the other.
+    work_at_start: usize,
+    /// One mark in one run, two at the same instant in the other.
+    split: usize,
 }
 
 /// Run `steps` on `host` twice, each run with its side of every difference,
@@ -2260,7 +2490,7 @@ fn run_twice(host: &Host, steps: &[Twin]) -> Perturbed {
     let mut seen = Perturbed { cases: 1, ..Perturbed::default() };
     for step in steps {
         match *step {
-            Twin::Start { nested, only, offset } => {
+            Twin::Start { nested, only, offset, weigh } => {
                 for lone in [&mut a, &mut b] {
                     let id = SpanId::new(lone.next_id);
                     lone.next_id += 1;
@@ -2270,24 +2500,52 @@ fn run_twice(host: &Host, steps: &[Twin]) -> Perturbed {
                     });
                     lone.open.push(id);
                     let at = at_us(lone.now * 1_000 + offset);
-                    lone.command(TrackerCommand::Start { id, name: format!("{id:?}"), parent, sources, at });
+                    let weigh = weigh.then(|| KINDS[0].to_owned());
+                    lone.command(TrackerCommand::Start { id, name: format!("{id:?}"), parent, sources, weigh, at });
                 }
             }
-            Twin::Stop(index) | Twin::Mark(index) => {
+            Twin::Stop(index, amount) | Twin::Mark(index, amount) => {
                 for lone in [&mut a, &mut b] {
                     if lone.open.is_empty() {
                         continue;
                     }
                     let id = lone.open[index % lone.open.len()];
                     let at = at(lone.now);
-                    let command = if matches!(step, Twin::Stop(_)) {
+                    let work = Work::of(KINDS[0], amount as f64);
+                    let command = if matches!(step, Twin::Stop(..)) {
                         lone.open.retain(|&open| open != id);
-                        TrackerCommand::Stop { id, work: Work::default(), at }
+                        TrackerCommand::Stop { id, work, at }
                     } else {
-                        TrackerCommand::Mark { id, work: Work::default(), at }
+                        TrackerCommand::Mark { id, work, at }
                     };
                     lone.command(command);
                 }
+            }
+            Twin::AtStart { nested, amount } => {
+                for (lone, amount) in [(&mut a, amount as f64), (&mut b, 0.0)] {
+                    let id = SpanId::new(lone.next_id);
+                    lone.next_id += 1;
+                    let parent = if nested { lone.open.last().copied() } else { None };
+                    lone.open.push(id);
+                    let at = at(lone.now);
+                    let weigh = Some(KINDS[0].to_owned());
+                    lone.command(TrackerCommand::Start { id, name: format!("{id:?}"), parent, sources: SourceSelection::All, weigh, at });
+                    // Stamped at the epoch: moved up to the latest cut, the start (AC/PROF-6).
+                    lone.command(TrackerCommand::Mark { id, work: Work::of(KINDS[0], amount), at: at_us(0) });
+                }
+                seen.work_at_start = 1;
+            }
+            Twin::Split { index, amount, part } => {
+                if a.open.is_empty() {
+                    continue;
+                }
+                for (lone, parts) in [(&mut a, vec![amount]), (&mut b, vec![part, amount - part])] {
+                    let id = lone.open[index % lone.open.len()];
+                    for part in parts {
+                        lone.command(TrackerCommand::Mark { id, work: Work::of(KINDS[0], part as f64), at: at(lone.now) });
+                    }
+                }
+                seen.split = 1;
             }
             Twin::Advance(ms) => {
                 let to = a.now + ms;
@@ -2442,11 +2700,15 @@ fn the_comparison_runs_make_every_difference() {
         total.lagged_past_deadline += seen.lagged_past_deadline;
         total.late_before_deadline += seen.late_before_deadline;
         total.swapped += seen.swapped;
+        total.work_at_start += seen.work_at_start;
+        total.split += seen.split;
     }
     let share = |count: usize| count as f64 / total.cases as f64;
     assert!(share(total.lagged_past_deadline) > 0.1, "reads back in time handled past their deadline: {total:?}");
     assert!(share(total.late_before_deadline) > 0.2, "late reads handed in before their deadline: {total:?}");
     assert!(share(total.swapped) > 0.1, "landings handed in in both orders: {total:?}");
+    assert!(share(total.work_at_start) > 0.2, "work at a span's start in one run only: {total:?}");
+    assert!(share(total.split) > 0.2, "a mark split in two at one instant: {total:?}");
 }
 
 // ── coverage of the generated cases ──────────────────────────────────────
@@ -2495,6 +2757,16 @@ struct Seen {
     /// A query a segment cut after it may have answered early: the known
     /// defect, not checked.
     query_cut_after: usize,
+    /// A segment shared by work was split other than evenly.
+    weighed: usize,
+    /// ... and was accounted after its providers covered it, for its work.
+    waited_for_work: usize,
+    /// Work of a span's kind was placed at its start and ignored.
+    work_at_start: usize,
+    /// Spans weighing different kinds claimed one segment.
+    mixed_work: usize,
+    /// Work of a span's kind was placed at the instant of its latest mark.
+    same_instant: usize,
 }
 
 impl Seen {
@@ -2521,6 +2793,11 @@ impl Seen {
         self.shadowed += other.shadowed;
         self.descendant_sources += other.descendant_sources;
         self.query_cut_after += other.query_cut_after;
+        self.weighed += other.weighed;
+        self.waited_for_work += other.waited_for_work;
+        self.work_at_start += other.work_at_start;
+        self.mixed_work += other.mixed_work;
+        self.same_instant += other.same_instant;
     }
 }
 
@@ -2531,6 +2808,7 @@ thread_local! {
 fn see(count: impl FnOnce(&mut Seen)) {
     SEEN.with(|seen| count(&mut seen.borrow_mut()));
 }
+
 
 /// AC/TST-33: the cases that make the properties mean something turn up
 /// often enough.
@@ -2570,6 +2848,11 @@ fn the_generated_sessions_exercise_every_case_that_matters() {
         assert!(share(seen.refused_descendant) > 0.03, "commands on spans an ancestor closed: {seen:?}");
         assert!(share(seen.shadowed) > 0.15, "parents active under a claiming child: {seen:?}");
         assert!(share(seen.descendant_sources) > 0.01, "stops cutting a descendant's sources: {seen:?}");
+        assert!(share(seen.weighed) > 0.05, "segments shared by work: {seen:?}");
+        assert!(share(seen.waited_for_work) > 0.06, "segments waiting for work: {seen:?}");
+        assert!(share(seen.work_at_start) > 0.06, "work at a span's start: {seen:?}");
+        assert!(share(seen.mixed_work) > 0.05, "mixed kinds on a segment: {seen:?}");
+        assert!(share(seen.same_instant) > 0.02, "work at the instant of a span's latest mark: {seen:?}");
     });
 }
 
@@ -2599,6 +2882,7 @@ fn a_cut_placed_after_a_query_never_hastens_it() {
         name: format!("span {id}"),
         parent: None,
         sources: SourceSelection::Sources(vec![source]),
+        weigh: None,
         at: at(1),
     };
     // P's segment up to 1 ms waits for P's next read, at 1 s.

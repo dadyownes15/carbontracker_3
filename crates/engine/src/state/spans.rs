@@ -4,7 +4,27 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::domain::timeline::SegmentId;
 use crate::domain::{SourceId, SourceSelection, SpanId, Timestamp, TrackerError};
+
+/// What a weighing span keeps between its cuts (AC/PROF-56, AC/PROF-57).
+///
+/// Its work is a rate over its own stretches: the work passed at a cut
+/// covers the time since its previous cut, so it is spread over the segments
+/// cut in that time by length. Only segments shared by work need it, so only
+/// those are indexed here: a mark finds its segments without a search, and
+/// the index holds no more than the segments waiting for this span.
+#[derive(Debug, Clone)]
+pub(crate) struct Weighing {
+    pub kind: String,
+    /// The span's latest cut: its start, or its latest mark.
+    pub last_cut: Timestamp,
+    /// The weighed segments it claims, cut since `last_cut`.
+    pub stretch: Vec<SegmentId>,
+    /// The stretch ending at `last_cut`, from where it began. Work at that
+    /// same instant adds to it. `None` before the first mark.
+    pub previous: Option<(Timestamp, Vec<SegmentId>)>,
+}
 
 /// One span, open or closed and not yet forgotten.
 #[derive(Debug, Clone)]
@@ -23,6 +43,14 @@ pub(crate) struct Span {
     unaccounted: usize,
     /// Children not settled yet.
     unsettled_children: usize,
+    /// `Some` if it is weighed by a work kind.
+    pub weighing: Option<Weighing>,
+    /// Work of its kind was reported at its start instant and ignored
+    /// (AC/PROF-60).
+    pub work_at_start: bool,
+    /// It claimed a segment with spans weighing another kind, which was
+    /// shared evenly (AC/PROF-58).
+    pub mixed_work: bool,
 }
 
 impl Span {
@@ -61,6 +89,9 @@ impl Spans {
             closed_at: None,
             unaccounted: 0,
             unsettled_children: 0,
+            weighing: None,
+            work_at_start: false,
+            mixed_work: false,
         };
         Self { spans: HashMap::from([(SpanId::ROOT, root)]), open: vec![SpanId::ROOT], newest: SpanId::ROOT }
     }
@@ -76,6 +107,7 @@ impl Spans {
     ///
     /// [TrackerError::ParentClosed] or [TrackerError::UnknownSpan] if the
     /// parent cannot take a child. `id` still counts as handed out.
+    #[allow(clippy::too_many_arguments)] // one per field of a `Start`
     pub(crate) fn add(
         &mut self,
         id: SpanId,
@@ -83,6 +115,7 @@ impl Spans {
         parent: Option<SpanId>,
         selection: SourceSelection,
         sources: Vec<SourceId>,
+        weigh: Option<String>,
         at: Timestamp,
     ) -> Result<(), TrackerError> {
         debug_assert!(id != SpanId::ROOT && !self.spans.contains_key(&id), "span {id:?} started twice");
@@ -100,6 +133,9 @@ impl Spans {
             closed_at: None,
             unaccounted: 0,
             unsettled_children: 0,
+            weighing: weigh.map(|kind| Weighing { kind, last_cut: at, stretch: Vec::new(), previous: None }),
+            work_at_start: false,
+            mixed_work: false,
         };
         self.spans.insert(id, span);
         self.open.push(id);
@@ -191,6 +227,26 @@ impl Spans {
     /// The members of `closed` that are final already.
     pub(crate) fn ready_among(&self, closed: &[SpanId]) -> Vec<SpanId> {
         closed.iter().copied().filter(|id| self.spans.get(id).is_some_and(Span::is_final)).collect()
+    }
+
+    /// The kind `id` is weighed by, if any.
+    pub(crate) fn weighs(&self, id: SpanId) -> Option<&str> {
+        self.spans.get(&id)?.weighing.as_ref().map(|weighing| weighing.kind.as_str())
+    }
+
+    /// A held span, for changing what it keeps about its work.
+    pub(crate) fn span_mut(&mut self, id: SpanId) -> Option<&mut Span> {
+        self.spans.get_mut(&id)
+    }
+
+    /// Whether `id`'s work up to `t` is final (AC/PROF-59): it has closed,
+    /// or `t` ends no later than its stretch before the latest. Work at the
+    /// instant of its latest cut still adds to the whole stretch ending
+    /// there, so that stretch is final only once the span cuts again.
+    pub(crate) fn reported_past(&self, id: SpanId, t: Timestamp) -> bool {
+        let span = &self.spans[&id];
+        span.closed_at.is_some()
+            || span.weighing.as_ref().is_none_or(|w| w.previous.as_ref().is_some_and(|(from, _)| t <= *from))
     }
 
     /// A held span, the root included.

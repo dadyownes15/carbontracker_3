@@ -285,12 +285,14 @@ class _Native:
         self._next += 1
         return self._next
 
-    def start_span_paced(self, name, parent):
+    def start_span_paced(self, name, parent, weigh=None):
         self.calls.append(("start paced", name))
+        self.weighs = getattr(self, "weighs", []) + [weigh]
         return self._id(), 0.0, 0.0, []
 
-    def start_span(self, name, parent):
+    def start_span(self, name, parent, weigh=None):
         self.calls.append(("start", name))
+        self.weighs = getattr(self, "weighs", []) + [weigh]
         return self._id()
 
     def stop_span_paced(self, span, work):
@@ -349,3 +351,13 @@ def test_overlapping_spans_on_a_flat_draw_share_the_idle_once():  # AC/PRF-15, A
         assert abs(report.dynamic_energy_j) < 0.05 * report.gross_energy_j, (name, report)
     gross = spans["chat"].gross_energy_j + spans["embed"].gross_energy_j
     assert gross == pytest.approx(WATTS * spans["chat"].duration_s, rel=0.1)
+
+
+def test_a_profiled_span_passes_its_work_kind_on_either_start():  # AC/PY-88
+    profiler, native = _profiler()
+    first = profiler.start("chat", None, None, "tokens")
+    second = profiler.start("embed", None, None, "tokens")
+    profiler.stop(first, [])
+    profiler.stop(second, [])
+    assert [call for call, _ in native.calls][:2] == ["start paced", "start"]
+    assert native.weighs == ["tokens", "tokens"]

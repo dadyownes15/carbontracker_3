@@ -333,6 +333,7 @@ mod tests {
                 name: "work".to_owned(),
                 parent: None,
                 sources: SourceSelection::All,
+                weigh: None,
                 at: at(1_000),
             };
             self.command(start, 1_000);
@@ -421,6 +422,7 @@ mod tests {
             name: "work".to_owned(),
             parent: None,
             sources: SourceSelection::All,
+            weigh: None,
             at: at(1_000),
         };
         run.command(start, 1_000);

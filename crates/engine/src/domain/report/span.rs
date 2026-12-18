@@ -46,6 +46,8 @@ pub(crate) struct ReportInput<'a> {
     /// Per source, the samples it had in the segments it was active in.
     pub samples: &'a HashMap<SourceId, usize>,
     pub catalog: &'a SourceCatalog,
+    /// What its work raised: `MixedWork`, `WorkAtStart`.
+    pub work: Vec<ReportWarning>,
 }
 
 /// A span's report: a function of what it was billed and the catalog.
@@ -84,7 +86,8 @@ pub(crate) fn span_report(input: &ReportInput) -> SpanReport {
         intensities: &intensities,
         intensity_samples: &intensity_samples,
     };
-    let warnings = span_warnings(&selection, &coverage, estimated);
+    let mut warnings = span_warnings(&selection, &coverage, estimated);
+    warnings.extend(input.work.iter().cloned());
 
     SpanReport {
         span_id: input.span,
@@ -203,6 +206,7 @@ mod tests {
             subtree: subtree.iter().copied().collect(),
             samples: &samples.iter().copied().collect(),
             catalog,
+            work: Vec::new(),
         })
     }
 

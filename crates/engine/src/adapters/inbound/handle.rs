@@ -65,6 +65,24 @@ impl TrackerHandle {
         parent: Option<SpanId>,
         sources: SourceSelection,
     ) -> SpanId {
+        self.start(name, parent, sources, None)
+    }
+
+    /// [Self::start_span] for a span weighed by `kind` (AC/PROF-56): where it
+    /// shares a segment with other spans weighing `kind`, they split it by
+    /// the work of `kind` each marks, not evenly. Marks and the stop report
+    /// that work; other kinds are announced only.
+    pub fn start_weighing_span(
+        &self,
+        name: &str,
+        parent: Option<SpanId>,
+        sources: SourceSelection,
+        kind: &str,
+    ) -> SpanId {
+        self.start(name, parent, sources, Some(kind.to_owned()))
+    }
+
+    fn start(&self, name: &str, parent: Option<SpanId>, sources: SourceSelection, weigh: Option<String>) -> SpanId {
         // Relaxed is enough: the id reaches anyone else only after the send,
         // and the channel orders the send.
         let id = SpanId::new(self.next_span.fetch_add(1, Ordering::Relaxed));
@@ -73,6 +91,7 @@ impl TrackerHandle {
             name: name.to_owned(),
             parent,
             sources,
+            weigh,
             at: self.clock.now(),
         });
         id

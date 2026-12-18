@@ -1,7 +1,7 @@
 //! [TrackerState]: the spans, the timelines, the samplers and the store, and
 //! the rules that tie them together.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use super::ledgers::Ledgers;
@@ -10,7 +10,8 @@ use super::spans::Spans;
 use super::timelines::Timelines;
 use crate::domain::accounting::{bill, count_samples};
 use crate::domain::report::{ReportInput, session_report, span_report};
-use crate::domain::timeline::Segment;
+use crate::domain::report::ReportWarning;
+use crate::domain::timeline::{Segment, SegmentId};
 use crate::domain::{
     Failure, Observation, PowerUsageEffectiveness, ProviderError, ProviderId, SampleStore, SampleStoreError,
     SessionReport, SourceCatalog, SourceDescription, SourceId, SourceSelection, SpanId, SpanReport, Timestamp,
@@ -86,8 +87,9 @@ pub(crate) struct TrackerState {
     spans: Spans,
     ledgers: Ledgers,
     timelines: Timelines,
-    /// Segments cut and not accounted yet, in the order cut.
-    segments: Vec<Segment>,
+    /// Segments cut and not accounted yet. Ids rise in the order cut, so
+    /// they are accounted in that order (AC/MEAS-81).
+    segments: BTreeMap<SegmentId, Segment>,
     samplers: Samplers,
     queries: Vec<WaitingQuery>,
     lifecycle: Lifecycle,
@@ -124,7 +126,7 @@ impl TrackerState {
             catalog,
             pue,
             ledgers,
-            segments: Vec::new(),
+            segments: BTreeMap::new(),
             unread_since_open: samplers.keys().copied().collect(),
             samplers: Samplers::new(samplers),
             queries: Vec::new(),
@@ -145,8 +147,8 @@ impl TrackerState {
             return self.refuse(span, TrackerError::Closed);
         }
         match command {
-            TrackerCommand::Start { id, name, parent, sources: selection, at } => {
-                self.start(id, name, parent, selection, at)
+            TrackerCommand::Start { id, name, parent, sources: selection, weigh, at } => {
+                self.start(id, name, parent, selection, weigh, at)
             }
             TrackerCommand::Stop { id, work, at } => self.stop(id, work, at),
             TrackerCommand::Mark { id, work, at } => self.mark(id, work, at),
@@ -166,7 +168,7 @@ impl TrackerState {
             }
             Query::SessionStats { at } => (SpanId::ROOT, at),
         };
-        if self.segments.iter().any(|segment| waits_on(segment, span, at)) {
+        if self.segments.values().any(|segment| waits_on(segment, span, at)) {
             self.queries.push(WaitingQuery { id, span, at });
         } else {
             self.answer(id, span, at);
@@ -234,6 +236,13 @@ impl TrackerState {
         self.timelines.latest_cut()
     }
 
+    /// How many segments `span`'s work index holds, for the memory tests.
+    #[cfg(test)]
+    pub(crate) fn work_index(&self, span: SpanId) -> usize {
+        let weighing = self.spans.span(span).and_then(|s| s.weighing.as_ref());
+        weighing.map_or(0, |w| w.stretch.len() + w.previous.as_ref().map_or(0, |(_, ids)| ids.len()))
+    }
+
     /// How many spans, samples and ledger entries are held, for the memory
     /// tests.
     #[cfg(test)]
@@ -243,7 +252,15 @@ impl TrackerState {
 
     // ── commands ─────────────────────────────────────────────────────────
 
-    fn start(&mut self, id: SpanId, name: String, parent: Option<SpanId>, selection: SourceSelection, at: Timestamp) {
+    fn start(
+        &mut self,
+        id: SpanId,
+        name: String,
+        parent: Option<SpanId>,
+        selection: SourceSelection,
+        weigh: Option<String>,
+        at: Timestamp,
+    ) {
         let sources = match self.resolve(&selection) {
             Ok(sources) => sources,
             Err(error) => {
@@ -257,7 +274,7 @@ impl TrackerState {
         }
         let at = self.timelines.place_start(at);
         self.cut(&sources, at);
-        self.spans.add(id, name.clone(), parent, selection.clone(), sources, at).expect("the parent was checked");
+        self.spans.add(id, name.clone(), parent, selection.clone(), sources, weigh, at).expect("the parent was checked");
         self.ledgers.open_ledger(id);
         self.effects.push_back(TrackerEffect::SpanStarted { span: id, name, parent, selection, at });
     }
@@ -270,6 +287,8 @@ impl TrackerState {
         // Cut while they still run, so they are active up to the stop.
         let sources = self.spans.sources_of(&self.spans.closing(id));
         self.cut(&sources, at);
+        // Before closing: closing makes every stretch of it final.
+        self.weigh(id, &work, at);
         let closing = self.spans.close(id, at).expect("checked open");
         self.effects.push_back(TrackerEffect::SpanStopped { span: id, work, at });
         self.settle(self.spans.ready_among(&closing));
@@ -282,7 +301,29 @@ impl TrackerState {
         let at = self.timelines.place(at);
         let sources = self.spans.sources_of(&[id]);
         self.cut(&sources, at);
+        self.weigh(id, &work, at);
         self.effects.push_back(TrackerEffect::Marked { span: id, work, at });
+    }
+
+    /// Keep the work of its own kind that `id` reported at its cut `at`, if
+    /// it is weighed (AC/PROF-57). A cut after its latest closes the stretch
+    /// since then; one at the same instant adds to the stretch ending there;
+    /// one at its start instant has no stretch, so its work is ignored and
+    /// its report warns (AC/PROF-60).
+    fn weigh(&mut self, id: SpanId, work: &Work, at: Timestamp) {
+        let Some(span) = self.spans.span_mut(id) else { return };
+        let Some(weighing) = span.weighing.as_mut() else { return };
+        let amount = work.amount_of(&weighing.kind);
+        if at > weighing.last_cut {
+            let stretch = std::mem::take(&mut weighing.stretch);
+            spread_work(&mut self.segments, id, &stretch, amount, weighing.last_cut, at);
+            weighing.previous = Some((weighing.last_cut, stretch));
+            weighing.last_cut = at;
+        } else if let Some((from, previous)) = &weighing.previous {
+            spread_work(&mut self.segments, id, previous, amount, *from, at);
+        } else if amount != 0.0 {
+            span.work_at_start = true;
+        }
     }
 
     fn refuse(&mut self, span: SpanId, error: TrackerError) {
@@ -318,13 +359,45 @@ impl TrackerState {
         for &source in sources {
             let active = self.spans.running_on(source);
             let claimants = self.spans.claimants(&active);
-            let Some(segment) = self.timelines.eject(source, at, active, claimants) else { continue };
+            let Some(mut segment) = self.timelines.eject(source, at, active, claimants) else { continue };
+            self.index_work(&mut segment);
             self.spans.add_unaccounted(&segment.active);
             for provider in self.providers_read_by(source).collect::<Vec<_>>() {
                 self.samplers.want_through(provider, at);
             }
-            self.segments.push(segment);
+            self.segments.insert(segment.id, segment);
         }
+    }
+
+    /// Decide, as `segment` is cut, whether its claimants share it by work
+    /// (AC/PROF-58). Two or more weighing one kind, and none another: it is
+    /// weighed, each of them gets an entry from zero, and it joins each one's
+    /// stretch in progress. Weighing claimants of different kinds: shared
+    /// evenly, and each of them warns `MixedWork`.
+    fn index_work(&mut self, segment: &mut Segment) {
+        let weighing: Vec<(SpanId, String)> = (segment.claimants.iter())
+            .filter_map(|&span| self.spans.weighs(span).map(|kind| (span, kind.to_owned())))
+            .collect();
+        if weighing.len() < 2 {
+            return;
+        }
+        if weighing.iter().any(|(_, kind)| *kind != weighing[0].1) {
+            for (span, _) in weighing {
+                self.spans.span_mut(span).expect("claimants are held").mixed_work = true;
+            }
+            return;
+        }
+        for (span, _) in weighing {
+            segment.work.insert(span, 0.0);
+            let weighing = self.spans.span_mut(span).and_then(|s| s.weighing.as_mut()).expect("weighs a kind");
+            weighing.stretch.push(segment.id);
+        }
+    }
+
+    /// Whether every weighing claimant's work in `segment` is final: always,
+    /// unless it is weighed (AC/PROF-59).
+    fn work_known(&self, segment: &Segment) -> bool {
+        segment.work.keys().all(|&span| self.spans.reported_past(span, segment.to))
     }
 
     /// The providers a segment on `source` reads: its own, and its intensity's.
@@ -376,12 +449,14 @@ impl TrackerState {
     /// settle the spans it makes final. Then drop the samples no segment
     /// needs any more.
     fn account_covered_segments(&mut self) {
-        let (covered, waiting): (Vec<Segment>, Vec<Segment>) =
-            std::mem::take(&mut self.segments).into_iter().partition(|segment| self.is_covered(segment));
-        self.segments = waiting;
-        if covered.is_empty() {
+        let ready: Vec<SegmentId> = (self.segments.values())
+            .filter(|segment| self.is_covered(segment) && self.work_known(segment))
+            .map(|segment| segment.id)
+            .collect();
+        if ready.is_empty() {
             return;
         }
+        let covered: Vec<Segment> = ready.iter().map(|id| self.segments.remove(id).expect("just listed")).collect();
         for (index, segment) in covered.iter().enumerate() {
             let billed = bill(&self.catalog, &self.sample_store, segment, self.pue);
             let counts = count_samples(&self.catalog, &self.sample_store, segment);
@@ -401,7 +476,7 @@ impl TrackerState {
     fn answer_queries_with_nothing_left(&mut self, not_yet_credited: &[Segment]) {
         let (done, waiting): (Vec<WaitingQuery>, Vec<WaitingQuery>) = std::mem::take(&mut self.queries)
             .into_iter()
-            .partition(|query| !self.segments.iter().chain(not_yet_credited).any(|s| waits_on(s, query.span, query.at)));
+            .partition(|query| !self.segments.values().chain(not_yet_credited).any(|s| waits_on(s, query.span, query.at)));
         self.queries = waiting;
         for query in done {
             self.answer(query.id, query.span, query.at);
@@ -465,6 +540,7 @@ impl TrackerState {
             subtree,
             samples: &ledger.samples,
             catalog: &self.catalog,
+            work: work_warnings(record),
         })
     }
 
@@ -481,7 +557,7 @@ impl TrackerState {
         let mut cutoffs: HashMap<SourceId, Timestamp> = HashMap::new();
         for &source in self.catalog.descriptions.keys() {
             let Some(since) = self.timelines.since(source) else { continue };
-            let from = self.segments.iter().filter(|s| s.source == source).map(|s| s.from).min().unwrap_or(since);
+            let from = self.segments.values().filter(|s| s.source == source).map(|s| s.from).min().unwrap_or(since);
             cutoffs.insert(source, from.min(since));
         }
         for (&power, &intensity) in &self.catalog.pairs {
@@ -492,6 +568,44 @@ impl TrackerState {
         }
         cutoffs
     }
+}
+
+/// Spread `amount` of `span`'s work over the weighed segments of one of its
+/// stretches, `(from, to]`, by length (AC/PROF-57).
+///
+/// On each source the segments cut between the span's two cuts `from` and
+/// `to` cover that stretch exactly, since its start and marks cut every source
+/// it selected. So each gets `amount × its length / (to − from)`, and the
+/// same amount lands on every source. `stretch` names only the weighed ones
+/// among them, the only ones whose bill the work changes; each is still
+/// unaccounted, as it waits for this span. The amount is added, so work at
+/// the same instant can spread over the same stretch again.
+fn spread_work(
+    segments: &mut BTreeMap<SegmentId, Segment>,
+    span: SpanId,
+    stretch: &[SegmentId],
+    amount: f64,
+    from: Timestamp,
+    to: Timestamp,
+) {
+    let length = (to - from).as_seconds_f64();
+    for id in stretch {
+        let segment = segments.get_mut(id).expect("a weighed segment waits for its weighing claimants");
+        let work = segment.work.get_mut(&span).expect("each weighing claimant has an entry");
+        *work += amount * (segment.to - segment.from).as_seconds_f64() / length;
+    }
+}
+
+/// The warnings a span's work raises (AC/PROF-58, AC/PROF-60).
+fn work_warnings(record: &super::spans::Span) -> Vec<ReportWarning> {
+    let mut warnings = Vec::new();
+    if record.mixed_work {
+        warnings.push(ReportWarning::MixedWork);
+    }
+    if record.work_at_start {
+        warnings.push(ReportWarning::WorkAtStart);
+    }
+    warnings
 }
 
 fn command_span(command: &TrackerCommand) -> SpanId {

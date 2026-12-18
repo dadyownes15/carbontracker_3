@@ -35,6 +35,12 @@ pub enum ReportWarning {
     /// The span selected sources nothing on this host resolved, so its totals
     /// are zero rather than unmeasured.
     NoSelectedSources,
+    /// The span is weighed by a work kind and shared a segment with spans
+    /// weighing another, so that segment was shared evenly (AC/PROF-58).
+    MixedWork,
+    /// Work of the span's kind was reported at the instant it started, where
+    /// none of its time ends, and was ignored (AC/PROF-60).
+    WorkAtStart,
 }
 
 /// The usage of the `counted` sources in `per_source`, added up.

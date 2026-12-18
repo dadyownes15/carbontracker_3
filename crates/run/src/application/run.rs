@@ -206,6 +206,11 @@ impl<P: Projection> RunHandle<P> {
         self.engine.start_span(name, parent, selection)
     }
 
+    /// [Self::start_span] for a span weighed by the work `kind` it marks.
+    pub fn start_weighing_span(&self, name: &str, parent: Option<SpanId>, selection: SourceSelection, kind: &str) -> SpanId {
+        self.engine.start_weighing_span(name, parent, selection, kind)
+    }
+
     /// Reports work done so far on an open span.
     pub fn mark(&self, span: SpanId, work: Work) {
         self.engine.mark(span, work);

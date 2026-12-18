@@ -165,6 +165,7 @@ impl Driven {
             name: format!("span {id}"),
             parent: parent.map(SpanId::new),
             sources: SourceSelection::All,
+            weigh: None,
             at: at(ms),
         };
         self.command(command, ms as u64);
@@ -207,6 +208,7 @@ impl Driven {
             name: format!("span {id}"),
             parent: parent.map(SpanId::new),
             sources,
+            weigh: None,
             at: at(ms),
         };
         self.command(command, ms as u64);
@@ -493,6 +495,7 @@ fn a_start_within_a_millisecond_of_a_stop_joins_it() {
         name: "next".to_owned(),
         parent: None,
         sources: SourceSelection::All,
+        weigh: None,
         at: at(2_000) + chrono::TimeDelta::microseconds(500),
     };
     driven.command(command, 2_000);
@@ -714,6 +717,7 @@ fn every_refused_command_places_no_cut_and_starts_no_read() {
         name: "s".to_owned(),
         parent: parent.map(SpanId::new),
         sources,
+        weigh: None,
         at: at(3_000),
     };
     let stop = |id: usize| TrackerCommand::Stop { id: SpanId::new(id), work: Work::default(), at: at(3_000) };
@@ -744,9 +748,9 @@ fn each_source_is_claimed_by_the_innermost_running_spans_that_selected_it() {
     let gpu = SourceId::new(ProviderId(1), 1);
     let mut spans = spans::Spans::new(at(0), vec![cpu, gpu]);
     let [p, a, b] = [1, 2, 3].map(SpanId::new);
-    spans.add(p, "P".into(), None, SourceSelection::All, vec![cpu, gpu], at(0)).unwrap();
-    spans.add(a, "A".into(), Some(p), SourceSelection::All, vec![cpu], at(0)).unwrap();
-    spans.add(b, "B".into(), Some(p), SourceSelection::All, vec![cpu, gpu], at(0)).unwrap();
+    spans.add(p, "P".into(), None, SourceSelection::All, vec![cpu, gpu], None, at(0)).unwrap();
+    spans.add(a, "A".into(), Some(p), SourceSelection::All, vec![cpu], None, at(0)).unwrap();
+    spans.add(b, "B".into(), Some(p), SourceSelection::All, vec![cpu, gpu], None, at(0)).unwrap();
 
     assert_eq!(spans.claimants(&spans.running_on(cpu)), vec![a, b]);
     assert_eq!(spans.claimants(&spans.running_on(gpu)), vec![b]);
@@ -755,7 +759,7 @@ fn each_source_is_claimed_by_the_innermost_running_spans_that_selected_it() {
     // With no span running on a source, the root claims it.
     let mut alone = spans::Spans::new(at(0), vec![cpu]);
     assert_eq!(alone.claimants(&alone.running_on(cpu)), vec![SpanId::ROOT]);
-    alone.add(p, "P".into(), None, SourceSelection::All, vec![gpu], at(0)).unwrap();
+    alone.add(p, "P".into(), None, SourceSelection::All, vec![gpu], None, at(0)).unwrap();
     assert_eq!(alone.claimants(&alone.running_on(cpu)), vec![SpanId::ROOT]);
 }
 
@@ -1154,4 +1158,430 @@ fn a_late_read_is_timed_out_the_same_in_either_order() {
         assert_eq!(run(false), run(true), "panicked: {panicked}");
         assert_eq!(run(false).0.len(), 1, "the stop is covered by the time out");
     }
+}
+
+// ── work shares (#72) ────────────────────────────────────────────────────
+
+use crate::domain::ReportWarning;
+
+impl Driven {
+    /// Start span `id` weighed by `kind`, at `ms` on both clocks.
+    fn start_weighing(&mut self, id: usize, parent: Option<usize>, kind: &str, ms: i64) {
+        let command = TrackerCommand::Start {
+            id: SpanId::new(id),
+            name: format!("span {id}"),
+            parent: parent.map(SpanId::new),
+            sources: SourceSelection::All,
+            weigh: Some(kind.to_owned()),
+            at: at(ms),
+        };
+        self.command(command, ms as u64);
+    }
+
+    /// Mark `id` with `work`, stamped `stamp` and handled at `handled_ms`. A
+    /// stamp before the latest cut is how another thread's mark looks.
+    fn mark_work(&mut self, id: usize, work: Work, stamp: Timestamp, handled_ms: u64) {
+        self.command(TrackerCommand::Mark { id: SpanId::new(id), work, at: stamp }, handled_ms);
+    }
+
+    fn stop_work(&mut self, id: usize, work: Work, stamp: Timestamp, handled_ms: u64) {
+        self.command(TrackerCommand::Stop { id: SpanId::new(id), work, at: stamp }, handled_ms);
+    }
+
+    /// Let every read out time out at `ms`, then land a 10 W GPU read
+    /// reaching past every cut so far.
+    fn read_through(&mut self, ms: u64) {
+        self.timeout(ms);
+        self.gpu_read(ms as i64, 10.0, ms + 10);
+    }
+
+    /// The total energy, in joules, on `id`'s settled report.
+    fn billed(&self, id: usize) -> f64 {
+        self.settled().into_iter().find(|(span, _)| *span == SpanId::new(id)).expect("settled").1
+    }
+
+    /// The warnings on `id`'s settled report.
+    fn warnings(&self, id: usize) -> Vec<ReportWarning> {
+        let report = self.reports().into_iter().find(|r| r.span_id == SpanId::new(id)).expect("settled");
+        report.warnings.clone()
+    }
+
+    /// The warnings about work on `id`'s settled report.
+    fn work_warnings(&self, id: usize) -> Vec<ReportWarning> {
+        let work = |w: &ReportWarning| matches!(w, ReportWarning::MixedWork | ReportWarning::WorkAtStart);
+        self.warnings(id).into_iter().filter(work).collect()
+    }
+}
+
+fn tokens(amount: f64) -> Work {
+    Work::of("tokens", amount)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn us_after(ms: i64, us: i64) -> Timestamp {
+    at(ms) + chrono::TimeDelta::microseconds(us)
+}
+
+/// AC/PROF-56, AC/PROF-58, AC/PROF-22: two spans weighing tokens over one
+/// segment, reporting 300 and 100, are billed 3:1.
+#[test]
+fn two_spans_weighing_one_kind_are_billed_by_their_work() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.stop_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.stop_work(2, tokens(100.0), at(2_000), 2_000);
+    driven.read_through(2_500);
+    assert!(close(driven.billed(1), 7.5), "{}", driven.billed(1));
+    assert!(close(driven.billed(2), 2.5), "{}", driven.billed(2));
+    assert!(driven.work_warnings(1).is_empty() && driven.work_warnings(2).is_empty());
+}
+
+/// AC/PROF-58: a claimant that weighs nothing keeps 1/n whatever the
+/// weighing one reports.
+#[test]
+fn a_span_weighing_nothing_keeps_its_even_part() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start(2, None, 1_000);
+    driven.stop_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.stop(2, 2_000);
+    driven.read_through(2_500);
+    assert!(close(driven.billed(1), 5.0) && close(driven.billed(2), 5.0));
+}
+
+/// AC/PROF-58, AC/PROF-63: weighing claimants of different kinds share evenly, and each
+/// of them warns `MixedWork`; one weighing nothing does not.
+#[test]
+fn mixed_kinds_are_shared_evenly_and_warn_on_each_weighing_claimant() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.start_weighing(3, None, "batches", 1_000);
+    driven.start(4, None, 1_000);
+    driven.stop_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.stop_work(2, tokens(100.0), at(2_000), 2_000);
+    driven.stop_work(3, Work::of("batches", 7.0), at(2_000), 2_000);
+    driven.stop(4, 2_000);
+    driven.read_through(2_500);
+    for id in 1..=4 {
+        assert!(close(driven.billed(id), 2.5), "span {id}: {}", driven.billed(id));
+    }
+    for id in 1..=3 {
+        assert_eq!(driven.work_warnings(id), vec![ReportWarning::MixedWork], "span {id}");
+    }
+    assert!(driven.work_warnings(4).is_empty());
+}
+
+/// AC/PROF-58: with no work reported by any weighing claimant, the segment
+/// is shared evenly.
+#[test]
+fn a_weighed_segment_with_no_work_is_shared_evenly() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.stop_work(1, tokens(0.0), at(2_000), 2_000);
+    driven.stop_work(2, Work::default(), at(2_000), 2_000);
+    driven.read_through(2_500);
+    assert!(close(driven.billed(1), 5.0) && close(driven.billed(2), 5.0));
+}
+
+/// AC/PROF-57: one mark's work is spread over the segments of its stretch by
+/// length, whoever cut them.
+#[test]
+fn a_marks_work_is_spread_over_its_stretch_by_length() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.mark_work(2, tokens(100.0), at(2_000), 2_000); // cuts span 1's stretch at 2 s
+    driven.stop_work(1, tokens(300.0), at(4_000), 4_000); // 100 over [1, 2], 200 over [2, 4]
+    driven.stop_work(2, tokens(100.0), at(4_000), 4_000);
+    driven.read_through(4_500);
+    // [1, 2]: 100 : 100 of 10 J. [2, 4]: 200 : 100 of 20 J.
+    assert!(close(driven.billed(1), 5.0 + 40.0 / 3.0), "{}", driven.billed(1));
+    assert!(close(driven.billed(2), 5.0 + 20.0 / 3.0), "{}", driven.billed(2));
+}
+
+/// AC/PROF-57: two marks at one instant add their work to the stretch
+/// ending there, as one mark of their sum would.
+#[test]
+fn work_at_the_instant_of_the_latest_mark_adds_to_the_stretch_ending_there() {
+    let run = |split: bool| {
+        let mut driven = Driven::open(Host::default());
+        driven.gpu_read(0, 10.0, 10);
+        driven.start_weighing(1, None, "tokens", 1_000);
+        driven.start_weighing(2, None, "tokens", 1_000);
+        driven.mark_work(2, tokens(50.0), at(1_500), 1_500);
+        if split {
+            driven.mark_work(1, tokens(300.0), at(2_000), 2_000);
+            driven.mark_work(1, tokens(100.0), at(2_000), 2_000);
+        } else {
+            driven.mark_work(1, tokens(400.0), at(2_000), 2_000);
+        }
+        driven.stop_work(2, tokens(50.0), at(2_000), 2_000);
+        driven.stop_work(1, tokens(0.0), at(3_000), 3_000);
+        driven.read_through(3_500);
+        assert!(driven.work_warnings(1).is_empty(), "not work at the start");
+        (driven.billed(1), driven.billed(2))
+    };
+    let (one, two) = (run(false), run(true));
+    assert!(close(one.0, two.0) && close(one.1, two.1), "{one:?} vs {two:?}");
+    // [1, 1.5]: 200 : 50 of 5 J. [1.5, 2]: 200 : 50 of 5 J. [2, 3]: span 1 alone.
+    assert!(close(two.0, 8.0 + 10.0) && close(two.1, 2.0), "{two:?}");
+}
+
+/// AC/PROF-59: a weighed segment waits until each weighing claimant has cut
+/// after the end of the stretch holding it, so a claimant settles only then.
+#[test]
+fn a_weighed_segment_waits_for_each_claimants_work() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.stop_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.read_through(2_500);
+    assert!(driven.settled().is_empty(), "span 2 has reported nothing");
+
+    driven.mark_work(2, tokens(100.0), at(3_000), 3_000); // 50 of it over [1, 2]
+    driven.read_through(3_500);
+    assert!(driven.settled().is_empty(), "span 2's stretch ending at 3 s can still grow");
+
+    driven.mark_work(2, tokens(0.0), at(5_000), 5_000);
+    driven.read_through(5_500);
+    assert!(close(driven.billed(1), 10.0 * 300.0 / 350.0), "{}", driven.billed(1));
+}
+
+/// AC/PROF-59, AC/PROF-8: a weighing claimant that never marks holds the
+/// segment until the finish, and counts as reporting none.
+#[test]
+fn a_claimant_that_never_marks_counts_as_none_at_the_finish() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.stop_work(1, tokens(300.0), at(2_000), 2_000);
+    driven.read_through(2_500);
+    assert!(driven.settled().is_empty(), "the segment waits for span 2");
+    driven.finish(3_000);
+    driven.read_through(3_500);
+    assert!(close(driven.billed(1), 10.0), "{}", driven.billed(1));
+    assert!(close(driven.billed(2), 10.0), "[2, 3] is span 2's alone: {}", driven.billed(2));
+}
+
+/// AC/PROF-57, AC/PROF-21: work spreads over the whole stretch since the
+/// last mark, also where a running child leaves the span claiming nothing;
+/// that part of it counts for nothing.
+#[test]
+fn work_over_a_childs_run_lands_where_the_span_claims_nothing() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.start(3, Some(1), 2_000);
+    driven.stop(3, 3_000);
+    driven.stop_work(1, tokens(300.0), at(4_000), 4_000); // 100 per second
+    driven.stop_work(2, tokens(100.0), at(4_000), 4_000);
+    driven.read_through(4_500);
+    // [1, 2] and [3, 4]: 100 : 33⅓ of 10 J each. [2, 3]: the child and span
+    // 2, the only one weighing there, half each.
+    assert!(close(driven.billed(3), 5.0));
+    assert!(close(driven.billed(1), 7.5 + 7.5 + 5.0), "its total includes its child: {}", driven.billed(1));
+    assert!(close(driven.billed(2), 2.5 + 5.0 + 2.5), "{}", driven.billed(2));
+}
+
+/// AC/PROF-60, AC/PROF-64, AC/PROF-6: another thread's mark, stamped before the span
+/// started, is moved up to the start. Its work is ignored and the report
+/// warns; the next mark spreads only its own work over the first stretch.
+#[test]
+fn a_mark_moved_up_to_its_spans_start_is_ignored_and_warned() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(500.0), at(500), 1_000); // placed at 1 s
+    driven.mark_work(1, tokens(100.0), at(2_000), 2_000);
+    driven.mark_work(2, tokens(100.0), at(2_000), 2_000);
+    driven.stop(1, 3_000);
+    driven.stop(2, 3_000);
+    driven.read_through(3_500);
+    // [1, 2]: 100 : 100, not 600 : 100.
+    assert!(close(driven.billed(1), driven.billed(2)), "{} vs {}", driven.billed(1), driven.billed(2));
+    assert_eq!(driven.work_warnings(1), vec![ReportWarning::WorkAtStart]);
+    assert!(driven.work_warnings(2).is_empty());
+}
+
+/// AC/PROF-60
+#[test]
+fn a_mark_stamped_at_the_start_instant_is_ignored_and_warned() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(5.0), at(1_000), 1_000);
+    driven.stop(1, 2_000);
+    driven.read_through(2_500);
+    assert_eq!(driven.work_warnings(1), vec![ReportWarning::WorkAtStart]);
+    assert!(close(driven.billed(1), 10.0), "the warning changes no bill");
+}
+
+/// AC/PROF-60, AC/PROF-53: a joined start is placed back at the cut before
+/// it; a mark stamped after that point is a stretch of its own, not work at
+/// the start.
+#[test]
+fn a_mark_inside_a_joined_starts_gap_is_weighed() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(9, None, 500);
+    driven.stop(9, 1_000);
+    let start = TrackerCommand::Start {
+        id: SpanId::new(1),
+        name: "joined".to_owned(),
+        parent: None,
+        sources: SourceSelection::All,
+        weigh: Some("tokens".to_owned()),
+        at: us_after(1_000, 800),
+    };
+    driven.command(start, 1_000); // joined: placed at 1 s
+    driven.mark_work(1, tokens(50.0), us_after(1_000, 300), 1_000); // placed where stamped
+    driven.stop(1, 2_000);
+    driven.read_through(2_500);
+    assert!(driven.work_warnings(1).is_empty());
+}
+
+/// AC/PROF-60: a stop at the start instant with work is ignored and warned;
+/// the span has no segment and settles at zero.
+#[test]
+fn a_stop_at_the_start_with_work_warns_and_settles_at_zero() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.stop_work(1, tokens(5.0), at(1_000), 1_000);
+    assert_eq!(driven.work_warnings(1), vec![ReportWarning::WorkAtStart]);
+    assert_eq!(driven.billed(1), 0.0);
+}
+
+/// AC/PROF-60: nothing of the span's kind means nothing ignored.
+#[test]
+fn zero_work_or_other_kinds_at_the_start_raise_nothing() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(0.0), at(1_000), 1_000);
+    driven.mark_work(1, Work::of("batches", 9.0), at(1_000), 1_000);
+    driven.stop(1, 2_000);
+    driven.read_through(2_500);
+    assert!(driven.work_warnings(1).is_empty());
+}
+
+/// AC/PROF-60, AC/PROF-9: a span that weighs nothing announces its work and
+/// never warns about it.
+#[test]
+fn a_span_weighing_nothing_never_warns_work_at_start() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start(1, None, 1_000);
+    driven.mark_work(1, tokens(5.0), at(1_000), 1_000);
+    driven.stop(1, 2_000);
+    driven.read_through(2_500);
+    assert!(driven.work_warnings(1).is_empty());
+}
+
+/// AC/PROF-60, AC/PROF-64: the warning is said once, however much work was ignored.
+#[test]
+fn two_marks_at_the_start_warn_once() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(5.0), at(1_000), 1_000);
+    driven.mark_work(1, tokens(6.0), at(900), 1_000);
+    driven.stop(1, 2_000);
+    driven.read_through(2_500);
+    assert_eq!(driven.work_warnings(1), vec![ReportWarning::WorkAtStart]);
+}
+
+/// AC/PROF-60: a span started at the session's opening instant has no time
+/// before it either.
+#[test]
+fn work_at_the_session_opening_instant_is_work_at_start() {
+    let mut driven = Driven::open(Host::default());
+    driven.start_weighing(1, None, "tokens", 0);
+    driven.mark_work(1, tokens(5.0), at(0), 0);
+    driven.gpu_read(0, 10.0, 10);
+    driven.stop(1, 1_000);
+    driven.read_through(1_500);
+    assert_eq!(driven.work_warnings(1), vec![ReportWarning::WorkAtStart]);
+}
+
+/// AC/PROF-60, AC/PROF-34: the warning is in a report asked for while the
+/// span is still open.
+#[test]
+fn the_warning_shows_in_a_query_answered_while_open() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(5.0), at(500), 1_000);
+    driven.query(1, Query::SpanReport { span: SpanId::new(1), at: at(1_000) });
+    let Some(Ok(QueryAnswer::Span(report))) = driven.answer(1) else { panic!("answered at once") };
+    assert!(report.warnings.contains(&ReportWarning::WorkAtStart));
+}
+
+/// AC/PROF-60, AC/PROF-58: ignored work never reaches a share. With it the
+/// only work reported, the segment falls back to even.
+#[test]
+fn ignored_work_never_reaches_a_share() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start_weighing(2, None, "tokens", 1_000);
+    driven.mark_work(1, tokens(500.0), at(1_000), 1_000);
+    driven.stop_work(1, tokens(0.0), at(2_000), 2_000);
+    driven.stop_work(2, tokens(0.0), at(2_000), 2_000);
+    driven.read_through(2_500);
+    assert!(close(driven.billed(1), 5.0) && close(driven.billed(2), 5.0));
+}
+
+/// AC/PROF-60, AC/PROF-8: the finish carries no work, so a finish at a
+/// span's start raises nothing.
+#[test]
+fn a_finish_at_a_spans_start_raises_nothing() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.finish(1_000);
+    driven.read_through(1_500);
+    assert!(driven.work_warnings(1).is_empty());
+}
+
+/// AC/ENG-29, AC/PROF-59: the work index holds only weighed segments still
+/// waiting. A weighing span with no weighing sibling indexes nothing, and
+/// two marking in step hold one stretch each.
+#[test]
+fn the_work_index_holds_only_waiting_weighed_segments() {
+    let mut driven = Driven::open(Host::default());
+    driven.gpu_read(0, 10.0, 10);
+    driven.start_weighing(1, None, "tokens", 1_000);
+    driven.start(2, None, 1_000);
+    for n in 1..=200 {
+        driven.mark_work(1, tokens(1.0), at(1_000 + 10 * n), (1_000 + 10 * n) as u64);
+    }
+    assert_eq!(driven.state.work_index(SpanId::new(1)), 0);
+
+    driven.start_weighing(3, None, "tokens", 4_000);
+    for n in 1..=200 {
+        let ms = 4_000 + 10 * n;
+        driven.mark_work(1, tokens(1.0), at(ms), ms as u64);
+        driven.mark_work(3, tokens(1.0), at(ms), ms as u64);
+        if n % 50 == 0 {
+            driven.read_through(ms as u64 + 5);
+        }
+    }
+    assert!(driven.state.work_index(SpanId::new(1)) <= 2, "{}", driven.state.work_index(SpanId::new(1)));
+    assert!(driven.state.work_index(SpanId::new(3)) <= 2, "{}", driven.state.work_index(SpanId::new(3)));
 }
