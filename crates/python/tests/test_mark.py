@@ -167,18 +167,23 @@ def test_a_mark_is_a_kind_or_a_dict():
 
 
 # AC/PY-77
-def test_current_span_is_none_with_no_span_running():
+# AC/PY-85
+# AC/PY-86
+def test_current_span_falls_back_to_the_epoch():
     with CarbonTracker(epochs=1, verbose=0, **PINNED) as tracker:
         assert tracker.current_span() is None
         tracker.epoch_start()
-        assert tracker.current_span() is None  # the epoch is no RunningSpan
+        epoch = tracker.current_span()
+        assert epoch is not None and epoch.name == "epoch"
         with tracker.span("x") as span:
             assert tracker.current_span() is span
-            by_hand = tracker.span("by-hand").start()  # started, not entered: not running here
-            assert tracker.current_span() is span
+            by_hand = tracker.span("by-hand").start()
+            assert tracker.current_span() is by_hand
             by_hand.stop()
-        assert tracker.current_span() is None
+            assert tracker.current_span() is span
+        assert tracker.current_span() is epoch
         tracker.epoch_end()
+        assert tracker.current_span() is None
     assert tracker.current_span() is None
 
 
@@ -224,3 +229,293 @@ def test_mark_in_a_forked_child_does_nothing(tmp_path):
         tracker.epoch_end()
 
     assert marks(record(tmp_path)) == []
+
+
+def stopped(lines):
+    """The ids of the spans stopped by a stop of their own, in order."""
+    return [line["span"] for line in lines if line["kind"] == "span_stopped"]
+
+
+def parents(lines):
+    """Each started span's parent id by name."""
+    return {line["name"]: line["parent"] for line in lines if line["kind"] == "span_started"}
+
+
+def started(lines, name):
+    """The ids of the spans started with ``name``, in order."""
+    return [line["span"] for line in lines if line["kind"] == "span_started" and line["name"] == name]
+
+
+# AC/PY-80
+# AC/PY-81
+def test_a_span_started_by_hand_runs_here_as_in_a_with(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        span = tracker.span("by-hand").start()
+        tracker.mark("samples", 8)
+        with tracker.span("child"):
+            pass
+        span.stop()
+        tracker.mark("after")
+
+    lines = record(tmp_path)
+    ids = span_ids(lines)
+    assert marks(lines) == [(ids["by-hand"], [("samples", 8.0)])]
+    assert parents(lines)["child"] == ids["by-hand"]
+
+
+# AC/PY-80
+# AC/PY-81
+def test_a_span_started_in_callbacks_is_marked_from_between_them(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        class Hook:
+            def on_batch_start(self):
+                self.span = tracker.span("batch").start()
+
+            def on_batch_end(self):
+                self.span.stop()
+
+        def augment(batch):
+            tracker.mark("samples", len(batch))
+
+        hook = Hook()
+        for batch in ([1, 2], [3]):
+            hook.on_batch_start()
+            augment(batch)
+            hook.on_batch_end()
+
+    lines = record(tmp_path)
+    batches = started(lines, "batch")
+    assert marks(lines) == [(batches[0], [("samples", 2.0)]), (batches[1], [("samples", 1.0)])]
+
+
+# AC/PY-80
+def test_a_with_stops_the_span_it_started_whatever_started_inside_it(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        other = tracker.span("other").start()
+        with tracker.span("eval"):
+            inside = tracker.span("inside", parent=other).start()
+        tracker.mark("m")  # inside is still running here
+        inside.stop()
+        other.stop()
+
+    lines = record(tmp_path)
+    ids = span_ids(lines)
+    assert stopped(lines) == [ids["eval"], ids["inside"], ids["other"]]
+    assert marks(lines) == [(ids["inside"], [("m", 1.0)])]
+
+
+# AC/PY-81
+def test_a_new_thread_starts_with_nothing_running(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        seen = []
+        with tracker.span("load"):
+
+            def work():
+                seen.append(tracker.current_span())
+                tracker.mark("files")
+
+            thread = threading.Thread(target=work)
+            thread.start()
+            thread.join()
+
+    assert seen == [None]
+    assert marks(record(tmp_path)) == []
+
+
+# AC/PY-81
+def test_a_task_created_in_a_span_runs_in_it(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        async def main():
+            span = tracker.span("load").start()
+
+            async def work():
+                tracker.mark("files")
+
+            await asyncio.create_task(work())
+            span.stop()
+
+        asyncio.run(main())
+
+    lines = record(tmp_path)
+    assert marks(lines) == [(span_ids(lines)["load"], [("files", 1.0)])]
+
+
+# AC/PY-82
+# AC/PY-83
+def test_a_stop_out_of_order_runs_what_ran_before(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        before = tracker.span("before").start()
+        a = tracker.span("a").start()
+        b = tracker.span("b").start()  # nests under a
+        a.stop()  # closes b with it
+        assert tracker.current_span() is before
+        tracker.mark("m")
+        b.mark("lost")
+        b.stop()
+        before.stop()
+        assert tracker.current_span() is None
+
+    lines = record(tmp_path)
+    ids = span_ids(lines)
+    assert parents(lines)["b"] == ids["a"]
+    assert marks(lines) == [(ids["before"], [("m", 1.0)])]
+    assert stopped(lines) == [ids["a"], ids["before"]]
+
+
+# AC/PY-82
+def test_a_stop_in_another_thread_leaves_it_running_nowhere(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        span = tracker.span("load").start()
+        thread = threading.Thread(target=span.stop)
+        thread.start()
+        thread.join()
+        assert tracker.current_span() is None
+        tracker.mark("m")
+
+    assert marks(record(tmp_path)) == []
+
+
+# AC/PY-83
+def test_a_span_the_epoch_closed_is_stopped(tmp_path, capsys):
+    with CarbonTracker(epochs=2, verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        tracker.epoch_start()
+        with tracker.span("eval") as span:
+            tracker.epoch_end()
+            span.mark("lost")
+            tracker.mark("lost")
+            assert tracker.current_span() is None
+        tracker.epoch_start()
+        tracker.mark("next")
+        tracker.epoch_end()
+
+    lines = record(tmp_path)
+    assert marks(lines) == [(started(lines, "epoch")[1], [("next", 1.0)])]
+    assert "refused" not in capsys.readouterr().out
+
+
+# AC/PY-84
+def test_a_tracker_sees_only_its_own_spans(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path / "a", **PINNED) as a:
+        with CarbonTracker(verbose=0, log_dir=tmp_path / "b", **PINNED) as b:
+            with a.span("x") as x:
+                with b.span("y") as y:
+                    assert a.current_span() is x and b.current_span() is y
+                    a.mark("for-x")
+                    with a.span("x-child"):
+                        pass
+
+    a_lines = record(tmp_path / "a")
+    ids = span_ids(a_lines)
+    assert marks(a_lines) == [(ids["x"], [("for-x", 1.0)])]
+    assert parents(a_lines)["x-child"] == ids["x"]
+    assert marks(record(tmp_path / "b")) == []
+
+
+# AC/PY-85
+def test_an_epoch_opened_inside_a_span_comes_after_it(tmp_path):
+    with CarbonTracker(epochs=1, verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        with tracker.span("setup") as setup:
+            tracker.epoch_start()
+            assert tracker.current_span() is setup
+            tracker.mark("x")
+        tracker.mark("y")
+        tracker.epoch_end()
+
+    lines = record(tmp_path)
+    ids = span_ids(lines)
+    assert parents(lines)["epoch"] is None
+    assert marks(lines) == [(ids["setup"], [("x", 1.0)]), (ids["epoch"], [("y", 1.0)])]
+
+
+# AC/PY-86
+def test_the_epoch_span_marks_the_epoch_and_refuses_a_stop(tmp_path):
+    with CarbonTracker(epochs=1, verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+        tracker.epoch_start()
+        epoch = tracker.current_span()
+        epoch.mark("samples", 4)
+        with pytest.raises(RuntimeError, match="epoch_end"):
+            epoch.stop()
+        assert tracker.current_span() is epoch
+        tracker.epoch_end()
+        assert tracker.epoch_counter == 1
+
+    lines = record(tmp_path)
+    assert marks(lines) == [(span_ids(lines)["epoch"], [("samples", 4.0)])]
+
+
+# AC/PY-21
+# AC/PY-87
+def test_a_decorated_generator_is_a_span_per_run_of_its_body(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        @tracker.span("read")
+        def batches(n):
+            """Yields n batches."""
+            for i in range(n):
+                tracker.mark("samples", i)
+                got = yield i
+                assert got == i * 10
+            return "done"
+
+        assert batches.__name__ == "batches" and batches.__doc__ == "Yields n batches."
+        with tracker.span("outer") as outer:
+            gen = batches(2)
+            assert next(gen) == 0
+            assert tracker.current_span() is outer  # between yields: the caller's
+            assert gen.send(0) == 1
+            with pytest.raises(StopIteration) as stop:
+                gen.send(10)
+            assert stop.value.value == "done"
+
+    lines = record(tmp_path)
+    reads = started(lines, "read")
+    assert len(reads) == 3  # two yields and the return
+    assert marks(lines) == [(reads[0], [("samples", 0.0)]), (reads[1], [("samples", 1.0)])]
+    outer_id = span_ids(lines)["outer"]
+    assert all(line["parent"] == outer_id for line in lines if line["kind"] == "span_started" and line["name"] == "read")
+
+
+# AC/PY-87
+def test_a_closed_generator_runs_its_cleanup_in_a_span(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        @tracker.span("read")
+        def batches():
+            try:
+                yield 1
+                yield 2
+            finally:
+                tracker.mark("closed")
+
+        gen = batches()
+        next(gen)
+        gen.close()
+
+    lines = record(tmp_path)
+    reads = started(lines, "read")
+    assert len(reads) == 2
+    assert marks(lines) == [(reads[1], [("closed", 1.0)])]
+
+
+# AC/PY-21
+# AC/PY-87
+def test_a_decorated_async_generator_is_a_span_per_run_of_its_body(tmp_path):
+    with CarbonTracker(verbose=0, log_dir=tmp_path, **PINNED) as tracker:
+
+        @tracker.span("read")
+        async def batches(n):
+            for i in range(n):
+                tracker.mark("samples", i)
+                yield i
+
+        async def main():
+            return [i async for i in batches(2)]
+
+        assert asyncio.run(main()) == [0, 1]
+
+    lines = record(tmp_path)
+    reads = started(lines, "read")
+    assert len(reads) == 3
+    assert marks(lines) == [(reads[0], [("samples", 0.0)]), (reads[1], [("samples", 1.0)])]

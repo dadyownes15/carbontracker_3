@@ -35,7 +35,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import _native
 from . import profiler as _profiler
 from .types import Prediction, Session, Source, _prediction, _session
-from .spans import RunningSpan, Span, Work, innermost, untracked, work_pairs
+from .spans import EpochSpan, RunningSpan, Span, Work, innermost, untracked, work_pairs
 
 PUE_2023 = 1.58
 """Default PUE: the Uptime Institute 2023 global average."""
@@ -263,8 +263,8 @@ class CarbonTracker:
 
         self._tracking = False
         self._forked = False
-        self._epoch: Optional[int] = None
-        """The open epoch's span id."""
+        self._epoch: Optional[EpochSpan] = None
+        """The open epoch's span."""
         self.sources: Dict[str, Source] = {}
         """The power sources this tracker measures, by id: those ``components``
         leaves, with the ids ``session.sources`` uses. Empty if tracking
@@ -300,7 +300,7 @@ class CarbonTracker:
         if self.deleted:
             return
         try:
-            self._epoch = self._native.start_span(EPOCH, None)
+            self._epoch = EpochSpan(self._native, self, self._native.start_span(EPOCH, None), EPOCH)
         except Exception as e:
             self._handle_error(e)
 
@@ -311,8 +311,9 @@ class CarbonTracker:
         try:
             if self._epoch is None:
                 raise RuntimeError("epoch_end() was called with no epoch open: call epoch_start() first")
-            self._native.stop_span(self._epoch, [])
-            self._epoch = None
+            epoch, self._epoch = self._epoch, None
+            epoch._end()
+            self._native.stop_span(epoch.id, [])
             self.epoch_counter += 1
             if self.epoch_counter == self.monitor_epochs:
                 self._delete("completed" if self.monitor_epochs == self.epochs else "monitored")
@@ -322,9 +323,11 @@ class CarbonTracker:
     def span(self, name: str, parent: Optional[RunningSpan] = None, *, sources=None) -> Span:
         """New in 3.0.0. Measure part of your code as a named span.
 
-        The span starts on each ``with``, each call of a decorated function,
-        or ``start()``. It nests under ``parent`` if given, else the innermost
-        span running here, else the open epoch.
+        The span starts on each ``with``, each call of a decorated function
+        (each run of a decorated generator's body), or ``start()``; all three
+        open the same span, which runs here until it stops. It nests under
+        ``parent`` if given, else the innermost span running here, else the
+        open epoch.
 
         Args:
             name: shown in the log files, e.g. ``"eval"``. ``"epoch"`` is
@@ -363,20 +366,20 @@ class CarbonTracker:
                 loss = model(batch)
                 tracker.mark({"samples": len(batch), "tokens": count(batch)})
         """
-        pairs = work_pairs(kind, amount)  # refused alike, whatever is running
-        if not self._tracking:
-            return
-        span = innermost(self)
+        work_pairs(kind, amount)  # refused alike, whatever is running
+        span = self.current_span()
         if span is not None:
             span.mark(kind, amount)
-        elif self._epoch is not None:
-            self._native.mark(self._epoch, pairs)
 
     def current_span(self) -> Optional[RunningSpan]:
-        """New in 3.0.0. The innermost span running in this thread or task, the
-        one a new span would nest under and ``mark`` would mark, or ``None``.
-        The open epoch is not a ``RunningSpan``, so it is never returned."""
-        return innermost(self)
+        """New in 3.0.0. The innermost span running in this thread or task,
+        else the open epoch's, else ``None``: the span a new span would nest
+        under and ``mark`` would mark. A span started by hand runs here as one
+        in a ``with`` does, until it stops. The epoch's ``stop()`` raises:
+        end it with ``epoch_end()``."""
+        if not self._tracking:
+            return None
+        return innermost(self) or self._epoch
 
     def predict(self, epochs: Optional[int] = None) -> Optional[Prediction]:
         """New in 3.0.0. What the whole run is expected to cost, from the epochs
@@ -404,7 +407,9 @@ class CarbonTracker:
             return self.session
         try:
             # An open epoch is closed when the session stops.
-            self._epoch = None
+            if self._epoch is not None:
+                self._epoch._end()
+                self._epoch = None
             self._delete("interrupted" if self.epochs is not None else "completed")
         except Exception as e:
             self._handle_error(e)
@@ -481,13 +486,13 @@ class CarbonTracker:
             return untracked(self, name)
         if not self._tracking:
             raise RuntimeError("tracking has stopped")
-        parent = parent or innermost(self)
-        parent_id = parent.id if parent is not None else self._epoch
+        parent = parent or self.current_span()
+        parent_id = parent.id if parent is not None else None
         if self._profiler is not None:
             id = self._profiler.start(name, parent_id, selection)
         else:
             id = self._native.start_span(name, parent_id, **selection)
-        return RunningSpan(self._native, self, id, name)
+        return RunningSpan(self._native, self, id, name, parent)
 
     def _stop_span(self, id: int, work) -> None:
         if self._profiler is not None:
