@@ -28,7 +28,8 @@ pub use adapters::{
     Console, ConsoleSink, EPOCH, Folder, check_project, project_folder, read_readings, read_report, JsonlSink, LatestForecast, Predictor, Verbosity, prediction,
     standard_sinks,
 };
-pub use application::{RunConfig, RunError, RunHandle, VERSION, View, start};
+pub use application::{ExternalAt, RunConfig, RunError, RunHandle, VERSION, View, start};
+pub use domain::external::{Estimator, External, ExternalError, ExternalSource, Gap, IntensityGiven, Measurement, Totals as ExternalTotals};
 pub use domain::item::{Block, ForecastSource, Item, Layout, Outcome, Started};
 pub use domain::report::{Readings, Report, Run, SettledSpan, SpanGroup, Total, Unreadable, readings};
 pub use domain::{presentation, record};

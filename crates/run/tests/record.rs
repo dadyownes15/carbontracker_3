@@ -22,7 +22,8 @@ use carbontracker::{
     TrackerEvent, Usage, Work,
 };
 use carbontracker_run::record;
-use carbontracker_run::{JsonlSink, Outcome, Sink, Started};
+use carbontracker_run::domain::external::Ledger;
+use carbontracker_run::{Estimator, IntensityGiven, JsonlSink, Measurement, Outcome, Sink, Started};
 use chrono::{DateTime, TimeDelta};
 use carbontracker::IntensityUnit;
 
@@ -301,6 +302,26 @@ fn python_monitored() -> String {
     ] {
         sink.event(&event).unwrap();
     }
+    // External usage: a metered cluster with a pinned grid, measured on the
+    // eval span after it closed; a stated service with no grid; and work no
+    // estimator prices, on the session.
+    let mut ledger = Ledger::default();
+    let cluster = ledger
+        .declare("hendrix", Some(IntensityGiven::Pinned(120.0)), Some(Estimator::Metered { pue: 1.2 }))
+        .unwrap();
+    sink.external_source(cluster.new.as_ref().unwrap()).unwrap();
+    let mut gpu_hours = Measurement { energy_kwh: Some(0.5), ..Measurement::default() };
+    gpu_hours.work = Work::of("gpu_hours", 2.0);
+    let entry = ledger.record(cluster.id, Some(eval), t(100), gpu_hours).unwrap().entry;
+    sink.external(&entry).unwrap();
+    let service = ledger.declare("ocr.example.com", None, Some(Estimator::Stated)).unwrap();
+    sink.external_source(service.new.as_ref().unwrap()).unwrap();
+    let stated = Measurement { energy_kwh: Some(0.02), ..Measurement::default() };
+    sink.external(&ledger.record(service.id, Some(second), t(110), stated).unwrap().entry).unwrap();
+    let model = ledger.declare("anthropic/claude-sonnet-4-5", None, None).unwrap();
+    sink.external_source(model.new.as_ref().unwrap()).unwrap();
+    let tokens = Measurement { work: Work::of("output_tokens", 420.0), ..Measurement::default() };
+    sink.external(&ledger.record(model.id, None, t(115), tokens).unwrap().entry).unwrap();
     sink.gap().unwrap();
     sink.outcome(&Outcome::Monitored { epochs_done: 2 })
         .unwrap();

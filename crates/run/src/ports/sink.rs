@@ -6,6 +6,7 @@ use std::io;
 use carbontracker::TrackerEvent;
 use carbontracker_providers::ProbeProgress;
 
+use crate::domain::external::{External, ExternalSource};
 use crate::domain::item::{Block, Item, Outcome, Started};
 
 /// Anything a run writes to. Called on the writer thread, never the engine's
@@ -21,6 +22,16 @@ pub trait Sink: Send {
 
     /// Every engine event, in order.
     fn event(&mut self, event: &TrackerEvent) -> io::Result<()>;
+
+    /// An external source, when it is declared.
+    fn external_source(&mut self, _source: &ExternalSource) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// A measurement at an external source.
+    fn external(&mut self, _entry: &External) -> io::Result<()> {
+        Ok(())
+    }
 
     /// Events were lost here.
     fn gap(&mut self) -> io::Result<()> {
@@ -58,6 +69,8 @@ pub fn deliver(sink: &mut (impl Sink + ?Sized), item: &Item) -> io::Result<()> {
         Item::Probing(step) => sink.probing(step),
         Item::Started(started) => sink.start(started),
         Item::Event(event) => sink.event(event),
+        Item::ExternalSource(source) => sink.external_source(source),
+        Item::External(entry) => sink.external(entry),
         Item::Gap => sink.gap(),
         Item::Outcome(outcome) => sink.outcome(outcome),
         Item::Warning(text) => sink.warning(text),

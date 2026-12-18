@@ -24,6 +24,23 @@ class Usage:
 
 
 @dataclass(frozen=True)
+class ExternalUsage:
+    """Usage recorded at external sources: hardware this tracker does not
+    measure. Kept apart from what was measured here."""
+
+    energy_kwh: float
+    emissions_g: float
+    """The emissions known: a measurement without them adds none."""
+    measurements: int
+    by_fidelity: Dict[str, Usage]
+    """Energy and emissions by how the energy is known: ``"measured"``,
+    ``"stated"``."""
+    gaps: Dict[str, int]
+    """How many measurements lacked something: ``"energy_without_intensity"``,
+    ``"work_unpriced"``, ``"emissions_without_energy"``."""
+
+
+@dataclass(frozen=True)
 class Source:
     """One measured series: a device's power, or the grid's intensity."""
 
@@ -92,6 +109,11 @@ class Session:
     started_at: datetime
     duration_s: float
     total: Usage
+    """``local`` and ``external`` added. Its emissions sum what is known."""
+    local: Usage
+    """What this tracker measured."""
+    external: ExternalUsage
+    """What spans recorded at external sources."""
     claimed: Usage
     """The part billed to spans."""
     unclaimed: Usage
@@ -124,11 +146,28 @@ def _prediction(raw: dict) -> Prediction:
     return Prediction(**{**raw, "total": Usage(**raw["total"])})
 
 
+def _external(raw: dict) -> ExternalUsage:
+    return ExternalUsage(**{**raw, "by_fidelity": _usages(raw["by_fidelity"])})
+
+
+def _total(local: Usage, external: ExternalUsage) -> Usage:
+    if external.measurements == 0:
+        return local
+    return Usage(
+        energy_kwh=local.energy_kwh + external.energy_kwh,
+        emissions_g=(local.emissions_g or 0.0) + external.emissions_g,
+    )
+
+
 def _session(raw: dict) -> Session:
+    local = Usage(**raw["total"])
+    external = _external(raw["external"])
     return Session(
         started_at=_time(raw["started_at"]),
         duration_s=raw["duration_s"],
-        total=Usage(**raw["total"]),
+        total=_total(local, external),
+        local=local,
+        external=external,
         claimed=Usage(**raw["claimed"]),
         unclaimed=Usage(**raw["unclaimed"]),
         per_source=_usages(raw["per_source"]),

@@ -19,6 +19,7 @@ use carbontracker::{
 };
 use carbontracker_providers::{Location, Measure, Resolution, Verdict};
 
+use crate::domain::external::{self, Estimator, External, ExternalSource, Gap, IntensityGiven, Totals};
 use crate::domain::item::Outcome;
 use crate::domain::record::{self, Line};
 
@@ -40,6 +41,8 @@ impl std::error::Error for NoProvider {}
 pub struct Encoder {
     /// Each power source's intensity source, for the session line.
     pairs: HashMap<SourceId, SourceId>,
+    /// The external usage so far, for the session line.
+    external: Totals,
 }
 
 impl Encoder {
@@ -160,6 +163,37 @@ impl Encoder {
         })
     }
 
+    /// Encodes an external source's declaration.
+    pub fn external_source(&self, source: &ExternalSource) -> Line {
+        let intensity = source.given.as_ref().zip(source.intensity).map(|(given, intensity)| match given {
+            IntensityGiven::Pinned(g_per_kwh) => record::ExternalIntensity::Pinned { g_per_kwh: *g_per_kwh },
+            IntensityGiven::Zone(zone) => record::ExternalIntensity::Zone { zone: zone.clone(), g_per_kwh: intensity.g_per_kwh },
+        });
+        let estimator = source.estimator.map(|estimator| match estimator {
+            Estimator::Metered { pue } => record::ExternalEstimator::Metered { pue },
+            Estimator::Stated => record::ExternalEstimator::Stated {},
+        });
+        Line::ExternalSource(record::ExternalSource { id: source.id, label: source.label.clone(), intensity, estimator })
+    }
+
+    /// Encodes an external measurement, with its timestamp, and adds it to
+    /// the session's external usage.
+    pub fn external(&mut self, entry: &External) -> (Option<Timestamp>, Line) {
+        self.external.add(entry);
+        let line = record::External {
+            source: entry.source,
+            span: entry.span.map(|span| span.get() as u64),
+            work: entries(&entry.work),
+            energy_kwh: entry.energy_kwh,
+            intensity_g_per_kwh: entry.intensity_g_per_kwh,
+            emissions_g: entry.emissions_g,
+            energy_fidelity: entry.energy_fidelity.map(fidelity),
+            intensity_fidelity: entry.intensity_fidelity.map(fidelity),
+            gaps: entry.gaps.iter().copied().map(gap).collect(),
+        };
+        (Some(entry.at), Line::External(line))
+    }
+
     fn session(&self, report: &SessionReport) -> record::Session {
         let (energy_kwh, emissions_g) = kwh_and_grams(report.total);
         record::Session {
@@ -172,7 +206,33 @@ impl Encoder {
             samples: samples(&report.samples),
             intensities: self.intensities(report),
             warnings: warnings(&report.warnings),
+            external: external_totals(&self.external),
         }
+    }
+}
+
+/// The session's external usage; `None` when nothing was measured.
+pub fn external_totals(totals: &Totals) -> Option<record::ExternalTotals> {
+    (totals.measurements > 0).then(|| record::ExternalTotals {
+        energy_kwh: totals.energy_kwh,
+        emissions_g: totals.emissions_g,
+        measurements: totals.measurements,
+        by_fidelity: totals
+            .by_fidelity
+            .iter()
+            .map(|(&kind, &(energy_kwh, emissions_g))| {
+                (fidelity(kind), record::Usage { energy_kwh, emissions_g: Some(emissions_g) })
+            })
+            .collect(),
+        gaps: totals.gaps.iter().map(|(&kind, &count)| (gap(kind), count)).collect(),
+    })
+}
+
+fn gap(gap: Gap) -> record::ExternalGap {
+    match gap {
+        external::Gap::EnergyWithoutIntensity => record::ExternalGap::EnergyWithoutIntensity,
+        external::Gap::WorkUnpriced => record::ExternalGap::WorkUnpriced,
+        external::Gap::EmissionsWithoutEnergy => record::ExternalGap::EmissionsWithoutEnergy,
     }
 }
 

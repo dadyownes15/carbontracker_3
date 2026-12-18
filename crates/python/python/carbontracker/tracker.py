@@ -33,6 +33,7 @@ import weakref
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import _native
+from . import external as _external
 from . import profiler as _profiler
 from .types import Prediction, Session, Source, _prediction, _session
 from .spans import EpochSpan, RunningSpan, Span, Work, innermost, untracked, work_pairs
@@ -409,6 +410,59 @@ class CarbonTracker:
         if span is not None:
             span.mark(kind, amount)
 
+    def external_source(
+        self,
+        label: str,
+        *,
+        intensity: Optional[_external.Intensity] = None,
+        estimator: Optional[_external.Estimator] = None,
+    ) -> _external.ExternalSource:
+        """New in 3.0.0. Declare a place work runs that this tracker does not
+        measure: a model behind an API, a remote service, a cluster another
+        meter reads. Record what spans used there with ``span.external``.
+
+        ``label`` says where the work ran, for people:
+        ``"anthropic/claude-sonnet-4-5"``, ``"hendrix"``. ``intensity`` is
+        the grid it runs on, ``Pinned(g_per_kwh)`` or ``Zone("DK")``, from
+        ``carbontracker.external``; without one, its energy counts and its
+        emissions do not. ``estimator`` says how its energy is known:
+        ``Metered(pue=...)`` for a meter's reading, ``Stated()`` for a figure
+        given with no account of how. This tracker's own grid and PUE are
+        never used for it.
+
+        Declaring the same label again with the same intensity and estimator
+        gives the same source. Declaring never waits.
+
+        Raises:
+            ValueError: no label; an intensity below zero; a zone with no
+                known intensity; a PUE below 1; or a label already declared
+                with another intensity or estimator.
+            RuntimeError: tracking has stopped.
+        """
+        id = self._live_native().external_source(
+            label, intensity=_external._intensity(intensity), estimator=_external._estimator(estimator)
+        )
+        return _external.ExternalSource(id, label.strip(), intensity, estimator)
+
+    def external(
+        self,
+        source,
+        *,
+        work: Optional[Dict[str, float]] = None,
+        energy_kwh: Optional[float] = None,
+        emissions_g: Optional[float] = None,
+        intensity: Optional[_external.Intensity] = None,
+        estimator: Optional[_external.Estimator] = None,
+    ) -> None:
+        """New in 3.0.0. Record usage at an external source on the session
+        rather than a span; ``RunningSpan.external`` says how."""
+        _external._record(self._live_native(), source, None, work, energy_kwh, emissions_g, intensity, estimator)
+
+    def _live_native(self):
+        if not self._tracking or self._native is None:
+            raise RuntimeError("tracking has stopped")
+        return self._native
+
     def current_span(self) -> Optional[RunningSpan]:
         """New in 3.0.0. The span currently open around this code, or
         ``None``: the span ``tracker.mark`` would mark and a new span would
@@ -566,6 +620,7 @@ class CarbonTracker:
         session = dataclasses.replace(
             session,
             total=electricity(session.total),
+            local=electricity(session.local),
             claimed=electricity(session.claimed),
             unclaimed=electricity(session.unclaimed),
             per_source={id: electricity(usage) for id, usage in session.per_source.items()},

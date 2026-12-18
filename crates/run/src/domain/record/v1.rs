@@ -40,6 +40,10 @@ pub enum Line {
     /// A start, stop or mark refused by the engine.
     Refused(Refused),
     SpanSettled(SpanSettled),
+    /// An external source, written when it is declared.
+    ExternalSource(ExternalSource),
+    /// A measurement at an external source.
+    External(External),
     /// Events were lost at this point. A struct variant, so that a field on
     /// it is denied like any other.
     Gap {},
@@ -388,6 +392,97 @@ pub struct Session {
     /// The intensity sources the power sources were billed against.
     pub intensities: Vec<Intensity>,
     pub warnings: Vec<Warning>,
+    /// Usage recorded at external sources, apart from the usage above;
+    /// absent when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalTotals>,
+}
+
+/// A place work runs that this run does not measure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalSource {
+    /// Its id in the run; `external` lines name it.
+    pub id: u32,
+    /// Where the work ran, for people.
+    pub label: String,
+    /// The intensity as given; absent when none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<ExternalIntensity>,
+    /// How its energy is known; absent when it has no estimator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimator: Option<ExternalEstimator>,
+}
+
+/// An external source's intensity, as given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExternalIntensity {
+    /// A figure the caller gave.
+    Pinned { g_per_kwh: f64 },
+    /// A zone, priced at its country's average from the shipped table.
+    Zone { zone: String, g_per_kwh: f64 },
+}
+
+/// How an external source's energy is known.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExternalEstimator {
+    /// As a meter elsewhere read it, times the remote site's PUE.
+    Metered { pue: f64 },
+    /// As given, with no account of how.
+    Stated {},
+}
+
+/// One measurement at an external source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct External {
+    /// The `external_source` line's id.
+    pub source: u32,
+    /// The span it is billed to; absent for the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<u64>,
+    /// The work it reported, priced or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<WorkEntry>,
+    pub energy_kwh: Option<f64>,
+    pub intensity_g_per_kwh: Option<f64>,
+    pub emissions_g: Option<f64>,
+    /// The energy's, from the source's estimator.
+    pub energy_fidelity: Option<Fidelity>,
+    /// The intensity's, from the source.
+    pub intensity_fidelity: Option<Fidelity>,
+    /// What is missing from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<ExternalGap>,
+}
+
+/// Something missing from an `external` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalGap {
+    /// Energy at a source with no intensity: emissions not counted.
+    EnergyWithoutIntensity,
+    /// Work no estimator priced: energy not counted.
+    WorkUnpriced,
+    /// Emissions given without energy: energy not counted.
+    EmissionsWithoutEnergy,
+}
+
+/// The session's external usage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalTotals {
+    pub energy_kwh: f64,
+    /// The emissions known: lines without add none.
+    pub emissions_g: f64,
+    pub measurements: u64,
+    /// Energy and emissions by the energy's fidelity.
+    pub by_fidelity: BTreeMap<Fidelity, Usage>,
+    /// How many lines had each gap.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gaps: BTreeMap<ExternalGap, u64>,
 }
 
 /// One intensity source the session was billed against. The catalog says
@@ -521,7 +616,7 @@ impl IntensityUnit {
 }
 
 /// How close a number is to the thing it describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fidelity {
     Measured,

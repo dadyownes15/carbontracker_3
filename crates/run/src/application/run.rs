@@ -1,7 +1,7 @@
 //! [start] and [RunHandle]: a run's lifecycle, and a frontend's only way
 //! into the engine.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use carbontracker::{
     ConfigError, SessionReport, SourceSelection, SpanId, Subscription,
@@ -15,6 +15,7 @@ use crate::application::forwarder::ForwarderHandle;
 use crate::application::view::View;
 use crate::application::writer::WriterHandle;
 use crate::domain::encode;
+use crate::domain::external::{Estimator, ExternalError, IntensityGiven, Ledger, Measurement, Totals};
 use crate::domain::item::{ForecastSource, Item, Outcome, Started};
 use crate::domain::{presentation, record};
 use crate::ports::Projection;
@@ -103,6 +104,7 @@ pub fn start<P: Projection>(
                 forwarder,
                 view,
                 started,
+                external: Mutex::default(),
             })
         }
         Err(error) => {
@@ -198,6 +200,21 @@ pub struct RunHandle<P: Projection = ()> {
     forwarder: ForwarderHandle,
     view: View<P>,
     started: Arc<Started>,
+    /// The external sources and the session's external sums.
+    external: Mutex<Ledger>,
+}
+
+/// Where an external measurement was made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExternalAt {
+    /// A source declared with [RunHandle::external_source], by its id.
+    Source(u32),
+    /// A label, declaring its source on the spot.
+    Label {
+        label: String,
+        intensity: Option<IntensityGiven>,
+        estimator: Option<Estimator>,
+    },
 }
 
 impl<P: Projection> RunHandle<P> {
@@ -214,6 +231,66 @@ impl<P: Projection> RunHandle<P> {
     /// Closes a span, reporting the work it did.
     pub fn stop_span(&self, span: SpanId, work: Work) {
         self.engine.stop_span(span, work);
+    }
+
+    /// Declares an external source, or finds the one `label` already names;
+    /// returns its id. Cuts nothing and never waits.
+    ///
+    /// # Errors
+    ///
+    /// As [Ledger::declare]: nothing is written.
+    pub fn external_source(
+        &self,
+        label: &str,
+        intensity: Option<IntensityGiven>,
+        estimator: Option<Estimator>,
+    ) -> Result<u32, ExternalError> {
+        let mut ledger = self.external.lock().expect("not poisoned");
+        let declared = ledger.declare(label, intensity, estimator)?;
+        self.declared(declared.new, declared.warnings);
+        Ok(declared.id)
+    }
+
+    /// Records usage at an external source, billed to `span`, or to the
+    /// session for `None`. The span may be open or closed. Cuts nothing,
+    /// asks no provider and never waits.
+    ///
+    /// # Errors
+    ///
+    /// As [Ledger::declare_for] and [Ledger::record]: nothing is written.
+    pub fn external(&self, at: ExternalAt, span: Option<SpanId>, measurement: Measurement) -> Result<(), ExternalError> {
+        let mut ledger = self.external.lock().expect("not poisoned");
+        let (id, declared) = match at {
+            ExternalAt::Source(id) => (id, None),
+            ExternalAt::Label { label, intensity, estimator } => {
+                let declared = ledger.declare_for(&label, intensity, estimator, &measurement)?;
+                (declared.id, Some(declared))
+            }
+        };
+        let recorded = ledger.record(id, span, chrono::Utc::now(), measurement)?;
+        // Under the lock, so a source's line comes before its measurements.
+        if let Some(declared) = declared {
+            self.declared(declared.new, declared.warnings);
+        }
+        self.forwarder.item(Item::External(Arc::new(recorded.entry)));
+        for warning in recorded.warnings {
+            self.forwarder.item(Item::Warning(warning));
+        }
+        Ok(())
+    }
+
+    /// The session's external usage so far.
+    pub fn external_totals(&self) -> Totals {
+        self.external.lock().expect("not poisoned").totals().clone()
+    }
+
+    fn declared(&self, new: Option<crate::domain::external::ExternalSource>, warnings: Vec<String>) {
+        if let Some(source) = new {
+            self.forwarder.item(Item::ExternalSource(Arc::new(source)));
+        }
+        for warning in warnings {
+            self.forwarder.item(Item::Warning(warning));
+        }
     }
 
     /// The projection, readable at any time.

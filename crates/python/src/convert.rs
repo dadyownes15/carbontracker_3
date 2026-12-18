@@ -78,6 +78,29 @@ pub fn session<'py>(py: Python<'py>, report: &SessionReport) -> PyResult<Bound<'
     Ok(dict)
 }
 
+/// The session's external usage: `energy_kwh`, `emissions_g`,
+/// `measurements`, `by_fidelity` and `gaps`.
+pub fn external<'py>(py: Python<'py>, totals: &carbontracker_run::ExternalTotals) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("energy_kwh", totals.energy_kwh)?;
+    dict.set_item("emissions_g", totals.emissions_g)?;
+    dict.set_item("measurements", totals.measurements)?;
+    let by_fidelity = PyDict::new(py);
+    for (fidelity, (energy_kwh, emissions_g)) in &totals.by_fidelity {
+        let usage = PyDict::new(py);
+        usage.set_item("energy_kwh", energy_kwh)?;
+        usage.set_item("emissions_g", emissions_g)?;
+        by_fidelity.set_item(fidelity.to_string(), usage)?;
+    }
+    dict.set_item("by_fidelity", by_fidelity)?;
+    let gaps = PyDict::new(py);
+    for (gap, count) in &totals.gaps {
+        gaps.set_item(gap.name(), count)?;
+    }
+    dict.set_item("gaps", gaps)?;
+    Ok(dict)
+}
+
 pub fn prediction<'py>(py: Python<'py>, prediction: &Prediction) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     let total = Usage { energy: prediction.energy, emissions: Some(prediction.emissions) };

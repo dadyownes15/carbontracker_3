@@ -394,10 +394,70 @@ pub fn consumption(
 }
 
 /// The CLI's session summary, titled `<title> summary:`.
-pub fn summary(title: &str, report: &SessionReport, logs: Option<&str>, with_equivalents: bool) -> Summary {
+pub fn summary(
+    title: &str,
+    report: &SessionReport,
+    external: Option<&crate::domain::external::Totals>,
+    logs: Option<&str>,
+    with_equivalents: bool,
+) -> Summary {
     let title = format!("{title} summary:");
     let unit = unit_of(&report.intensities);
-    summary_rows(&title, report.duration, report.total, unit, intensity(report), logs, with_equivalents)
+    let Some(external) = external.filter(|external| external.measurements > 0) else {
+        return summary_rows(&title, report.duration, report.total, unit, intensity(report), logs, with_equivalents);
+    };
+    // Local and external added, the external part said beneath the energy.
+    let joules = |kwh: f64| carbontracker::Joules::new(kwh * 3.6e6).expect("finite and not negative");
+    let local = report.total;
+    let total = Usage {
+        energy: local.energy + joules(external.energy_kwh),
+        emissions: Some(
+            carbontracker::Grams::new(local.emissions.map_or(0.0, |grams| grams.get()) + external.emissions_g)
+                .expect("finite and not negative"),
+        ),
+    };
+    let mut block = summary_rows(&title, report.duration, total, unit, intensity(report), logs, with_equivalents);
+    let at = block.rows.iter().position(|row| matches!(row, Row::Field { label: "Energy", .. })).map_or(0, |at| at + 1);
+    let mut lines = vec![Row::Text(external_part(external))];
+    if let Some(gaps) = external_gaps(external) {
+        lines.push(Row::Text(gaps));
+    }
+    block.rows.splice(at..at, lines);
+    block
+}
+
+/// `of which 0.0066 kWh external (stated)`.
+pub fn external_part(external: &crate::domain::external::Totals) -> String {
+    let by: Vec<String> = match external.by_fidelity.len() {
+        0 => Vec::new(),
+        1 => external.by_fidelity.keys().map(ToString::to_string).collect(),
+        _ => external
+            .by_fidelity
+            .iter()
+            .map(|(fidelity, (kwh, _))| format!("{} {fidelity}", significant(*kwh)))
+            .collect(),
+    };
+    let by = if by.is_empty() { String::new() } else { format!(" ({})", by.join(", ")) };
+    format!("of which {} kWh external{by}", significant(external.energy_kwh))
+}
+
+/// What the external part leaves out, e.g. `external: 3 without intensity,
+/// 2 unpriced`; `None` when nothing.
+pub fn external_gaps(external: &crate::domain::external::Totals) -> Option<String> {
+    use crate::domain::external::Gap;
+    let said: Vec<String> = external
+        .gaps
+        .iter()
+        .map(|(gap, count)| {
+            let what = match gap {
+                Gap::EnergyWithoutIntensity => "without intensity",
+                Gap::WorkUnpriced => "unpriced",
+                Gap::EmissionsWithoutEnergy => "without energy",
+            };
+            format!("{count} {what}")
+        })
+        .collect();
+    (!said.is_empty()).then(|| format!("external: {}", said.join(", ")))
 }
 
 /// The session's mean intensity in its unit, e.g. `49.0 gCO2eq/kWh`; the
@@ -797,12 +857,31 @@ mod tests {
         assert!(!block.contains("equivalent"), "{block}");
     }
 
+    // AC/EXT-40, AC/EXT-41
+    #[test]
+    fn the_summary_adds_external_usage_and_says_how_much_and_what_it_lacks() {
+        use crate::domain::external::{Gap, Totals};
+        let mut external = Totals { energy_kwh: 0.01, emissions_g: 1.0, measurements: 4, ..Totals::default() };
+        external.by_fidelity.insert(Fidelity::Measured, (0.004, 1.0));
+        external.by_fidelity.insert(Fidelity::Stated, (0.006, 0.0));
+        external.gaps.insert(Gap::EnergyWithoutIntensity, 3);
+        let block = summary("python train.py", &session(), Some(&external), None, false).plain();
+        assert!(block.contains("\tEnergy:     0.0548 kWh\n\tof which 0.0100 kWh external (0.00400 measured, 0.00600 stated)\n\texternal: 3 without intensity\n"), "{block}");
+        assert!(block.contains("CO2eq:      3.20 g"), "{block}");
+        let none = Totals::default();
+        assert_eq!(
+            summary("python train.py", &session(), Some(&none), None, false).plain(),
+            summary("python train.py", &session(), None, None, false).plain()
+        );
+    }
+
     #[test]
     fn the_summary_adds_intensity_and_logs_rows() {
         assert_eq!(
             summary(
                 "python train.py",
                 &session(),
+                None,
                 Some("logs/run-20261027_141203-k3x9q2m7"),
                 true
             )

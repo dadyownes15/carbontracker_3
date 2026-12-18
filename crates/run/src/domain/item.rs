@@ -8,6 +8,7 @@ use std::time::Duration;
 use carbontracker::{CatalogReport, Cooldown, Fidelity, GridLocation, SourceId, TrackerEvent};
 use carbontracker_providers::ProbeProgress;
 
+use crate::domain::external::{External, ExternalSource};
 use crate::domain::record;
 
 /// One thing a run writes. Cheap to clone: reports are shared.
@@ -19,6 +20,10 @@ pub enum Item {
     /// engine's catalog.
     Started(Arc<Started>),
     Event(TrackerEvent),
+    /// An external source was declared.
+    ExternalSource(Arc<ExternalSource>),
+    /// A measurement at an external source.
+    External(Arc<External>),
     /// The engine cut the run off: events were lost here.
     Gap,
     /// How the run ended; before the session's end.
